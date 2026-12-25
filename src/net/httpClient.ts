@@ -1,7 +1,8 @@
 import { HttpError, type ProxyConfig } from '@/types'
 import { DEFAULT_TIMEOUT_SEC } from '@/config/options'
 import { applyProxy } from './proxy'
-import { log, redactHeaders } from '@/lib/logger'
+import { log, redactHeaders, redactJson, redactText } from '@/lib/logger'
+import { useLogsStore } from '@/stores/logs'
 import { useI18nStore } from '@/stores/i18n'
 
 export interface HttpOptions {
@@ -14,6 +15,7 @@ export interface HttpOptions {
   responseType?: 'json' | 'blob' | 'text'
   // 日志 category，默认 'http'
   logCategory?: 'http' | 'submit' | 'poll' | 'test' | 'ai'
+  redactApiKey?: string
   taskId?: string
   retry?: RetryOptions
 }
@@ -62,7 +64,19 @@ export async function httpFetch<T = unknown>(url: string, opts: HttpOptions = {}
   const targetUrl = opts.proxy ? applyProxy(url, opts.proxy) : url
   const cat = opts.logCategory ?? 'http'
 
-  log.debug(cat, `${method} ${url}`, { method, url: targetUrl, headers: redactHeaders(opts.headers), body: bodyPreview(opts.body) }, opts.taskId)
+  const mask = (text: string) => redactText(text, opts.redactApiKey)
+  const logUrl = mask(url)
+  if (useLogsStore().isVerbose) {
+    // 以最终发送的字符串为准。提交只记一次，避免重复保留内联素材。
+    const data = {
+      method,
+      url: opts.proxy ? mask(applyProxy(logUrl, opts.proxy)) : logUrl,
+      headers: redactHeaders(opts.headers, opts.redactApiKey),
+      body: requestBodyForLog(opts.body, cat === 'submit', opts.redactApiKey),
+    }
+    if (cat === 'submit') log.info(cat, t('log.submitRequest', { method, url: logUrl }), data, opts.taskId)
+    else log.debug(cat, `${method} ${logUrl}`, data, opts.taskId)
+  }
 
   const retry = method === 'GET' ? opts.retry : undefined
   const retries = Math.max(0, retry?.retries ?? 0)
@@ -90,11 +104,12 @@ export async function httpFetch<T = unknown>(url: string, opts: HttpOptions = {}
         continue
       }
       if (timedOut) {
-        log.error(cat, `${t('http.logTimeout', { method, url })} (attempts: ${attempt + 1})`, undefined, opts.taskId)
+        log.error(cat, `${t('http.logTimeout', { method, url: logUrl })} (attempts: ${attempt + 1})`, undefined, opts.taskId)
         throw new HttpError(t('http.timeout'), 'timeout')
       }
-      log.error(cat, `${t('http.logNetworkError', { method, url })} (attempts: ${attempt + 1})`, err instanceof Error ? err.message : String(err), opts.taskId)
-      throw new HttpError(err instanceof Error ? err.message : t('http.networkFailed'), 'network')
+      const message = err instanceof Error ? mask(err.message) : t('http.networkFailed')
+      log.error(cat, `${t('http.logNetworkError', { method, url: logUrl })} (attempts: ${attempt + 1})`, message, opts.taskId)
+      throw new HttpError(message, 'network')
     }
     linked.cleanup()
 
@@ -112,12 +127,12 @@ export async function httpFetch<T = unknown>(url: string, opts: HttpOptions = {}
     let raw: unknown
     try {
       const txt = await res.text()
-      detail = txt ? `: ${txt.slice(0, 500)}` : ''
-      try { raw = JSON.parse(txt) } catch { raw = txt.slice(0, 1000) }
+      try { raw = redactJson(JSON.parse(txt), opts.redactApiKey) } catch { raw = mask(txt).slice(0, 1000) }
+      detail = txt ? `: ${(typeof raw === 'string' ? raw : JSON.stringify(raw)).slice(0, 500)}` : ''
     } catch {
       // 忽略
     }
-    log.error(cat, `HTTP ${res.status} ${method} ${url} (attempts: ${attempt + 1})`, raw, opts.taskId)
+    log.error(cat, `HTTP ${res.status} ${method} ${logUrl} (attempts: ${attempt + 1})`, raw, opts.taskId)
     throw new HttpError(`HTTP ${res.status}${detail}`, 'http', res.status)
   }
 
@@ -135,23 +150,26 @@ export async function httpFetch<T = unknown>(url: string, opts: HttpOptions = {}
   const contentType = res.headers.get('content-type') ?? ''
   if (!contentType.includes('application/json')) {
     const txt = await res.text().catch(() => '')
-    const preview = txt.slice(0, 500)
+    const preview = mask(txt).slice(0, 500)
     log.error(cat, t('http.notJson', { ct: contentType || '未知' }), preview, opts.taskId)
     throw new HttpError(t('http.notJsonError', { status: res.status, preview }), 'http', res.status)
   }
   const json = await res.json()
-  log.debug(cat, t('http.logResponse', { status: res.status }), attempt > 0 ? { attempts: attempt + 1, response: json } : json, opts.taskId)
+  const response = cat === 'submit' || opts.redactApiKey ? redactJson(json, opts.redactApiKey) : json
+  const status = t('http.logResponse', { status: res.status })
+  log.debug(cat, cat === 'submit' ? `${t('log.rawSubmitResponse')} · ${status}` : status,
+    attempt > 0 ? { attempts: attempt + 1, response } : response, opts.taskId)
   return json as T
 }
 
-function bodyPreview(body?: BodyInit): unknown {
+function requestBodyForLog(body: BodyInit | undefined, submit: boolean, apiKey?: string): unknown {
   if (body == null) return undefined
-  if (typeof body === 'string') {
-    // 大 body（如含 base64 图片）截断，避免撑爆日志内存
-    if (body.length > 2000) return `[body ${body.length} chars, truncated]`
-    try { return JSON.parse(body) } catch { return body.slice(0, 1000) }
+  if (typeof body !== 'string') return '[binary body]'
+  if (!submit && body.length > 2000) return `[body ${body.length} chars, truncated]`
+  try { return redactJson(JSON.parse(body), apiKey) } catch {
+    const text = redactText(body, apiKey)
+    return submit ? text : text.slice(0, 1000)
   }
-  return '[binary body]'
 }
 
 function defaultRetryOn(status: number): boolean {

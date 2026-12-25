@@ -1,9 +1,10 @@
+import { providerWatermark } from '@/lib/watermark'
 import type { CustomTemplate, ProviderProfile, ProxyConfig, StoredAsset } from '@/types'
 import { httpFetch } from '@/net/httpClient'
 import { getByPath } from '@/lib/path'
 import { renderTemplate, type TemplateVars } from '@/lib/template'
 import { resolveAssetForApi } from '@/lib/asset'
-import { log } from '@/lib/logger'
+import { log, redactJson } from '@/lib/logger'
 import { useI18nStore } from '@/stores/i18n'
 import type { PollResult, SubmitContext, VideoProvider } from './types'
 
@@ -46,7 +47,7 @@ function buildVars(ctx: SubmitContext, arrays: Awaited<ReturnType<typeof resolve
     duration: p.duration,
     seed: p.seed,
     generateAudio: p.generateAudio,
-    watermark: p.watermark,
+    watermark: providerWatermark(p),
     returnLastFrame: p.returnLastFrame,
     webSearch: p.webSearch,
     baseUrl: ctx.profile.baseUrl,
@@ -96,9 +97,6 @@ export const customProvider: VideoProvider = {
     const headers = renderHeaders(tpl.submitHeaders, vars)
     const body = renderTemplate(tpl.submitBody, vars, 'json')
 
-    const bodyPreview = JSON.stringify(safeParseJson(body)).replace(/data:[^",}\]]+/g, 'data:…(redacted)')
-    log.info('submit', t('log.submitCustom', { url }), { body: bodyPreview }, task.id)
-
     const res = await httpFetch<unknown>(url, {
       method: tpl.submitMethod,
       headers,
@@ -107,14 +105,13 @@ export const customProvider: VideoProvider = {
       signal,
       proxy,
       logCategory: 'submit',
+      redactApiKey: profile.apiKey,
       taskId: task.id,
     })
 
-    log.debug('submit', t('log.rawSubmitResponse'), res, task.id)
-
     const taskId = getByPath(res, tpl.taskIdPath)
     if (typeof taskId !== 'string' || !taskId) {
-      log.error('submit', t('error.noTaskIdInResponse'), { path: tpl.taskIdPath, response: res }, task.id)
+      log.error('submit', t('error.noTaskIdInResponse'), { path: tpl.taskIdPath, response: redactJson(res, profile.apiKey) }, task.id)
       throw new Error(t('error.noTaskIdInResponse'))
     }
     log.info('submit', t('log.enqueuedLocal', { id: taskId }), undefined, task.id)
@@ -148,10 +145,11 @@ export const customProvider: VideoProvider = {
       signal,
       proxy,
       logCategory: 'poll',
+      redactApiKey: profile.apiKey,
       retry: { retries: 2 },
     })
 
-    log.debug('poll', t('log.rawPollResponse'), res)
+    log.debug('poll', t('log.rawPollResponse'), redactJson(res, profile.apiKey))
 
     const statusRaw = getByPath(res, tpl.statusPath)
     const status = String(statusRaw ?? '').toLowerCase()
@@ -182,8 +180,4 @@ export const customProvider: VideoProvider = {
     const progressRaw = tpl.progressPath ? getByPath(res, tpl.progressPath) : undefined
     return { status: 'running', progress: parseProgress(progressRaw) }
   },
-}
-
-function safeParseJson(s: string): unknown {
-  try { return JSON.parse(s) } catch { return s }
 }

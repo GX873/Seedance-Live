@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, shallowRef, watch } from 'vue'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
 import VirtualLogList from './VirtualLogList.vue'
-import { useLogsStore, type LogCategory, type LogLevel } from '@/stores/logs'
+import LogDetails from './LogDetails.vue'
+import { exportEntries, isSubmitRequest, useLogsStore, type LogCategory, type LogEntry, type LogLevel } from '@/stores/logs'
 import { useI18nStore } from '@/stores/i18n'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
@@ -32,6 +33,31 @@ const filtered = computed(() => {
     && (catFilter.value === 'all' || e.category === catFilter.value)
     && (!kw || e.message.toLowerCase().includes(kw) || e.dataText?.toLowerCase().includes(kw)))
 })
+// 下滑时保留当前行及其顺序，避免头部插入和底部淘汰打乱虚拟列表的动态测量。
+const listVersion = ref(0)
+const reading = shallowRef<LogEntry[]>()
+const newCount = computed(() => {
+  const id = reading.value?.[0]?.id
+  if (id == null) return 0
+  const index = filtered.value.findIndex(entry => entry.id <= id)
+  return index === -1 ? filtered.value.length : index
+})
+function onScroll(event: Event) {
+  // scroll 不冒泡，捕获阶段也能识别用户在展开的请求体内下滑。
+  const list = event.currentTarget as HTMLElement
+  const scroller = event.target as HTMLElement
+  if (list.scrollTop > 0 || scroller.scrollTop > 0) reading.value ??= filtered.value
+  else if (newCount.value && scroller === list) showLatest()
+  else reading.value = undefined
+}
+function showLatest() {
+  if (!reading.value) return
+  // 切回实时列表时丢弃旧的测量偏移，避免虚拟器按旧位置补偿滚动。
+  listVersion.value++
+  reading.value = undefined
+}
+watch([keyword, catFilter, () => [...levelFilter.value], () => props.show], showLatest)
+
 const levelCount = computed(() => {
   const counts: Record<LogLevel, number> = { debug: 0, info: 0, warn: 0, error: 0 }
   for (const e of logs.entries) counts[e.level]++
@@ -44,6 +70,7 @@ function toggle<T>(set: Set<T>, value: T) {
 }
 function clear() {
   if (!window.confirm(t('log.confirmClear'))) return
+  showLatest()
   logs.clear()
   expanded.value.clear()
 }
@@ -59,7 +86,7 @@ async function copyAll() {
   }
 }
 function exportJson() {
-  const blob = new Blob([JSON.stringify(logs.entries, null, 2)], { type: 'application/json' })
+  const blob = new Blob([JSON.stringify(exportEntries(logs.entries), null, 2)], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -101,9 +128,15 @@ function exportJson() {
             <button class="btn danger" :disabled="!logs.entries.length" @click="clear">{{ t('log.clear') }}</button>
           </div>
         </div>
+        <div class="flex items-center gap-3 text-xs text-th-text-muted">
+          <span class="flex-1">{{ t('log.privacy') }}</span>
+          <button class="w-28 text-right text-th-accent tabular-nums" :class="{ invisible: !reading }" @click="showLatest">
+            ↑ {{ newCount ? t('log.newEntries', { n: newCount }) : t('log.latest') }}
+          </button>
+        </div>
       </div>
       <div class="flex-1 min-h-0 border-t border-th-border">
-        <VirtualLogList :items="filtered" :estimate-size="52">
+        <VirtualLogList :key="listVersion" :items="reading ?? filtered" :estimate-size="53" @scroll.capture.passive="onScroll">
           <template #empty>
             <div class="h-full empty-state"><Icon name="logs" :size="32" />{{ t(logs.entries.length ? 'log.noEntries' : 'log.systemIdle') }}</div>
           </template>
@@ -115,9 +148,9 @@ function exportJson() {
               <div class="message">
                 {{ item.message }}
                 <button v-if="item.data != null" class="text-th-accent ml-2" :aria-expanded="expanded.has(item.id)" @click="toggle(expanded, item.id)">
-                  {{ t(expanded.has(item.id) ? 'log.collapse' : 'log.expand') }}
+                  {{ t(expanded.has(item.id) ? 'log.collapse' : isSubmitRequest(item) ? 'log.request' : 'log.expand') }}
                 </button>
-                <pre v-if="expanded.has(item.id)" class="mt-3 bg-th-bg-base p-4 rounded-xl max-h-60 overflow-auto whitespace-pre-wrap break-all text-xs">{{ JSON.stringify(item.data, null, 2) }}</pre>
+                <LogDetails v-if="expanded.has(item.id)" :entry="item" />
               </div>
             </div>
           </template>
@@ -135,7 +168,7 @@ function exportJson() {
 .levels button { display: flex; align-items: center; gap: 7px; padding: 7px 12px; font-size: 13px; text-transform: capitalize; border-radius: 8px; color: var(--th-text-muted); border: 1px solid transparent; }
 .levels button[aria-pressed=true] { color: var(--th-text-primary); background: var(--th-bg-elevated); border-color: var(--th-border); }
 .levels button:first-child[aria-pressed=true] { color: var(--th-accent); background: var(--gold-tint); border-color: var(--gold-border); }
-.levels span { opacity: .75; font-variant-numeric: tabular-nums; }
+.levels span { min-width: 3ch; opacity: .75; font-variant-numeric: tabular-nums; }
 .entry { display: grid; grid-template-columns: 110px 60px 84px minmax(0, 1fr); gap: 10px; padding: 15px 24px; font-size: 13px; line-height: 22px; border-bottom: 1px solid var(--th-border); }
 @media (max-width: 720px) {
   .controls, .entry { padding: 14px; }

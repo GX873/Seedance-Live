@@ -6,6 +6,7 @@ import { useTaskMedia } from '@/composables/useTaskItem'
 import { useI18nStore } from '@/stores/i18n'
 import { MODEL_META } from '@/config/models'
 import Icon from '@/components/common/Icon.vue'
+import TaskVideo from './TaskVideo.vue'
 import TaskActions from './TaskActions.vue'
 
 const props = defineProps<{ task: VideoTask }>()
@@ -25,7 +26,7 @@ const estimatedProgress = computed(() => {
 <template>
   <article class="panel overflow-hidden min-w-0 flex flex-col hover:border-th-accent-dim transition-colors">
     <div class="relative aspect-video bg-black">
-      <video v-if="videoUrl" :src="videoUrl" :poster="coverUrl || undefined" class="absolute inset-0 w-full h-full object-contain" preload="metadata" controls playsinline />
+      <TaskVideo v-if="videoUrl" :src="videoUrl" :poster="coverUrl" :mark="task.params.customWatermark" />
       <button v-else class="absolute inset-0 w-full h-full bg-th-bg-base" :aria-label="t('gallery.detail')" @click="emit('open')">
         <img v-if="coverUrl" :src="coverUrl" loading="lazy" class="w-full h-full object-contain" alt="" />
         <span v-else class="empty-state">

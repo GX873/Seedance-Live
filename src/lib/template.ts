@@ -109,7 +109,7 @@ export const TEMPLATE_VARS: Array<{ name: string; desc: string }> = [
   { name: '{{duration}}', desc: '时长（秒）' },
   { name: '{{seed}}', desc: '随机种子（可空）' },
   { name: '{{generateAudio}}', desc: '是否生成音频（true/false）' },
-  { name: '{{watermark}}', desc: '是否加水印（true/false）' },
+  { name: '{{watermark}}', desc: '供应商水印（true/false，自定义文字时为 false）' },
   { name: '{{returnLastFrame}}', desc: '是否返回末帧（true/false）' },
   { name: '{{webSearch}}', desc: '是否联网搜索（true/false）' },
   { name: '{{images}}', desc: '全部图片 URL/dataUrl 数组' },
@@ -123,9 +123,10 @@ export const TEMPLATE_VARS: Array<{ name: string; desc: string }> = [
   { name: '{{taskId}}', desc: '轮询任务 ID（用于轮询 URL）' },
 ]
 
-// 新建 custom profile 预置 body 模板（3 个可直接填字段）
+// 只用于新建模板，不改写用户已有的请求体。
 export const DEFAULT_CUSTOM_BODY = `{
   "prompt": "{{prompt}}",
   "model": "{{model}}",
+  "watermark": {{watermark}},
   "images": {{images}}
 }`

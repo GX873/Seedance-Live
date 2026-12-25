@@ -34,6 +34,16 @@ export interface StoredAsset {
   createdAt: number
 }
 
+// 本地文字水印：位置按可移动范围、字号按画面短边计，均为百分比。
+export interface TextWatermark {
+  text: string
+  color: string
+  size: number
+  opacity: number
+  x: number
+  y: number
+}
+
 // 生成参数（字段名对齐火山官方）
 export interface VideoParams {
   model: SeedanceModel
@@ -43,7 +53,8 @@ export interface VideoParams {
   resolution: VideoResolution
   seed?: number
   generateAudio: boolean
-  watermark: boolean
+  watermark: boolean            // 供应商原生水印
+  customWatermark?: TextWatermark // 仅在本地预览与下载时叠加
   returnLastFrame: boolean
   webSearch: boolean
 }

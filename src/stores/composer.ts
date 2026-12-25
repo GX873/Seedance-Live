@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import type { AssetRole, StoredAsset, VideoParams } from '@/types'
+import type { AssetRole, StoredAsset, TextWatermark, VideoParams } from '@/types'
+import { normalizeWatermark } from '@/lib/watermark'
 import { defaultParams } from '@/config/options'
 import { DEFAULT_MODEL, MODEL_META, fitModel, knownModel, paramsForInput } from '@/config/models'
 import { useSettingsStore } from './settings'
@@ -11,6 +12,7 @@ const STORAGE_KEY = 'seedance-live:composer'
 interface ComposerDraft {
   prompt: string
   params: VideoParams
+  watermarkPreset?: TextWatermark
   assetIds: string[]
   activeMode?: 'REF_MODE' | 'KEYFRAME_MODE'
 }
@@ -28,7 +30,9 @@ function loadDraft(): ComposerDraft {
     const parsed = JSON.parse(raw) as Partial<ComposerDraft>
     return {
       prompt: parsed.prompt ?? '',
-      params: { ...defaultDraft.params, ...(parsed.params ?? {}) },
+      // 只记住样式，不恢复旧草稿中开启的水印。
+      params: { ...defaultDraft.params, ...parsed.params, watermark: false, customWatermark: undefined },
+      watermarkPreset: parsed.watermarkPreset,
       assetIds: Array.isArray(parsed.assetIds) ? parsed.assetIds : [],
       activeMode: parsed.activeMode === 'KEYFRAME_MODE' ? 'KEYFRAME_MODE' : 'REF_MODE',
     }
@@ -48,6 +52,7 @@ export const useComposerStore = defineStore('composer', () => {
 
   // 恢复 localStorage 中的草稿
   const draft = loadDraft()
+  const watermarkPreset = ref(normalizeWatermark(draft.watermarkPreset))
   prompt.value = draft.prompt
   // 供应商可能固定了不同的型号，恢复时不能先按草稿型号截短时长。
   params.value = draft.params
@@ -55,10 +60,21 @@ export const useComposerStore = defineStore('composer', () => {
   activeMode.value = draft.activeMode ?? 'REF_MODE'
 
   const settings = useSettingsStore()
+  const supportsProviderWatermark = computed(() => {
+    const profile = settings.activeProfile
+    if (profile.kind === 'seedance') return true
+    const tpl = profile.custom
+    if (!tpl) return false
+    const fields = [tpl.submitBody, tpl.submitUrl, ...Object.values(tpl.submitHeaders ?? {})]
+    return fields.some(value => /\{\{\s*watermark\s*\}\}/.test(value))
+  })
   const renderParams = computed(() => {
     const profile = settings.activeProfile
     // 自定义模板的 model 是独立变量，不继承官方模型的编辑模式和参数约束。
-    if (profile.kind === 'custom') return fitModel(params.value, DEFAULT_MODEL)
+    if (profile.kind === 'custom') {
+      const fitted = fitModel(params.value, DEFAULT_MODEL)
+      return { ...fitted, watermark: supportsProviderWatermark.value && fitted.watermark }
+    }
     const model = knownModel(profile.model) ?? knownModel(params.value.model) ?? DEFAULT_MODEL
     return paramsForInput(fitModel(params.value, model), assets.value)
   })
@@ -75,7 +91,11 @@ export const useComposerStore = defineStore('composer', () => {
     try {
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ prompt: prompt.value, params: params.value, assetIds: assetIds.value, activeMode: activeMode.value }),
+        JSON.stringify({
+          prompt: prompt.value, assetIds: assetIds.value, activeMode: activeMode.value,
+          params: { ...params.value, watermark: false, customWatermark: undefined },
+          watermarkPreset: watermarkPreset.value,
+        }),
       )
     } catch (err) {
       console.warn('草稿持久化失败', err)
@@ -121,6 +141,12 @@ export const useComposerStore = defineStore('composer', () => {
 
   function patchParams(patch: Partial<VideoParams>) {
     params.value = { ...params.value, ...patch }
+  }
+
+  function setWatermark(value: boolean | TextWatermark) {
+    const customWatermark = typeof value === 'boolean' ? undefined : normalizeWatermark(value)
+    if (customWatermark) watermarkPreset.value = { ...customWatermark }
+    patchParams({ watermark: value === true, customWatermark })
   }
 
   function setModel(model: VideoParams['model']) {
@@ -190,6 +216,9 @@ export const useComposerStore = defineStore('composer', () => {
     setPrompt,
     setActiveMode,
     patchParams,
+    watermarkPreset,
+    supportsProviderWatermark,
+    setWatermark,
     setModel,
     canAddAsset,
     addAsset,
