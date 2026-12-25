@@ -1,129 +1,32 @@
 import { defineStore } from 'pinia'
-import { ref, computed, watch } from 'vue'
-import {
-  THEME_MAP,
-  CYCLE_ORDER,
-  SEAL_SETS,
-  DEFAULT_THEME,
-  DEFAULT_SEAL_SET,
-  type ThemeId,
-  type SealSetId,
-} from '@/config/themes'
+import { ref, watch } from 'vue'
+import { ARTWORKS, type Artwork } from '@/config/themes'
 
 const STORAGE_KEY = 'seedance-live:theme'
 
-export interface ThemePrefs {
-  themeId: ThemeId
-  sealSetId: SealSetId
-  /** 是否启用主题切换仪式动画 */
-  transition: boolean
-}
-
-interface Persisted {
-  themeId?: ThemeId
-  sealSetId?: SealSetId
-  transition?: boolean
-}
-
-function isThemeId(v: unknown): v is ThemeId {
-  return typeof v === 'string' && v in THEME_MAP
-}
-function isSealSetId(v: unknown): v is SealSetId {
-  return typeof v === 'string' && v in SEAL_SETS
-}
-
-function loadPrefs(): ThemePrefs {
-  const def: ThemePrefs = {
-    themeId: DEFAULT_THEME,
-    sealSetId: DEFAULT_SEAL_SET,
-    transition: true,
-  }
+// 旧版的主题与刻印不再应用。只恢复已知的本地封面和动效偏好。
+function loadPrefs() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return def
-    const p = JSON.parse(raw) as Persisted
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}')
     return {
-      themeId: isThemeId(p.themeId) ? p.themeId : def.themeId,
-      sealSetId: isSealSetId(p.sealSetId) ? p.sealSetId : def.sealSetId,
-      transition: typeof p.transition === 'boolean' ? p.transition : def.transition,
+      cover: ARTWORKS.find(id => id === saved?.cover) ?? ARTWORKS[0],
+      showCover: saved?.showCover !== false,
+      transition: saved?.transition !== false,
     }
   } catch {
-    return def
+    return { cover: ARTWORKS[0], showCover: true, transition: true }
   }
-}
-
-/** 把主题应用到 <html>：写 data-theme */
-function applyToDom(prefs: ThemePrefs) {
-  if (typeof document === 'undefined') return
-  document.documentElement.setAttribute('data-theme', prefs.themeId)
 }
 
 export const useThemeStore = defineStore('theme', () => {
-  const prefs = ref<ThemePrefs>(loadPrefs())
-
-  // 初始化即应用，避免首屏闪烁
-  applyToDom(prefs.value)
-
-  // 持久化（浅 watch：prefs 每次整体替换，无需 deep）
-  watch(
-    prefs,
-    (val) => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(val))
-      } catch {
-        // 隐私模式等忽略
-      }
-    },
-  )
-
-  const themeId = computed(() => prefs.value.themeId)
-  const sealSetId = computed(() => prefs.value.sealSetId)
-  const transition = computed(() => prefs.value.transition)
-  const meta = computed(() => THEME_MAP[prefs.value.themeId])
-
-  /** 当前生效刻印组文件列表 */
-  const sealFiles = computed<string[]>(() => SEAL_SETS[prefs.value.sealSetId])
-  /** Header Logo 刻印文件 */
-  const logoFile = computed(() => meta.value.logoFile)
-  /** 是否浅色主题 */
-  const isLight = computed(() => meta.value.light)
-
-  function setTheme(id: ThemeId) {
-    if (!isThemeId(id)) return
-    prefs.value = { ...prefs.value, themeId: id }
-    // 同步写 data-theme：cycleTheme 后冲击波 overlay 立即读到新主题变量，
-    // 无需 App.vue inline 覆盖补救
-    applyToDom(prefs.value)
-  }
-
-  function setSealSet(id: SealSetId) {
-    if (!isSealSetId(id)) return
-    prefs.value = { ...prefs.value, sealSetId: id }
-  }
-
-  function setTransition(on: boolean) {
-    prefs.value = { ...prefs.value, transition: on }
-  }
-
-  /** Logo 点击循环切换主题 */
-  function cycleTheme(): void {
-    const idx = CYCLE_ORDER.indexOf(prefs.value.themeId)
-    const next = CYCLE_ORDER[(idx + 1) % CYCLE_ORDER.length]
-    setTheme(next)
-  }
-
-  return {
-    prefs,
-    themeId,
-    sealSetId,
-    transition,
-    meta,
-    sealFiles,
-    logoFile,
-    isLight,
-    setTheme,
-    setSealSet,
-    setTransition,
-    cycleTheme,
-  }
+  const prefs = loadPrefs()
+  const cover = ref<Artwork>(prefs.cover)
+  const showCover = ref(prefs.showCover)
+  const transition = ref(prefs.transition)
+  watch([cover, showCover, transition], ([cover, showCover, transition]) => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ cover, showCover, transition }))
+    } catch { /* 在禁用本地存储的浏览器中保留本次选择 */ }
+  })
+  return { cover, showCover, transition }
 })

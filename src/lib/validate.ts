@@ -1,9 +1,8 @@
-import type { AssetRole, StoredAsset, VideoParams } from '@/types'
-import { MODEL_META, SEEDANCE_REFERENCE_LIMITS } from '@/config/models'
-import { PROMPT_MAX } from '@/config/options'
+import type { AssetRole, SeedanceModel, StoredAsset, VideoParams } from '@/types'
+import { DEFAULT_MODEL, MODEL_META, SEEDANCE_25_MAX_REQUEST_BYTES, needsAdaptiveRatio } from '@/config/models'
+import { DURATION_MIN, PROMPT_MAX } from '@/config/options'
 import { useI18nStore } from '@/stores/i18n'
 
-// 互斥与限制校验，返回错误列表（空数组表示通过）
 export function validateTask(params: VideoParams, prompt: string, assets: StoredAsset[]): string[] {
   const { t } = useI18nStore()
   const errors: string[] = []
@@ -12,68 +11,71 @@ export function validateTask(params: VideoParams, prompt: string, assets: Stored
 
   if (!p) errors.push(t('validate.promptEmpty'))
   if (p.length > PROMPT_MAX) errors.push(t('validate.promptTooLong', { n: PROMPT_MAX }))
+  errors.push(...validateAssets(assets, params.model))
 
-  // 素材相关错误（伴随素材状态，可实时展示）
-  errors.push(...validateAssets(assets))
-
-  // 模型分辨率限制
-  const allowed = meta.maxResolution === '1080p' ? ['480p', '720p', '1080p', '4K'] : ['480p', '720p', '4K']
-  if (!allowed.includes(params.resolution)) errors.push(t('validate.modelResolution', { label: meta.label, res: params.resolution }))
-
-  // 时长
-  if (params.duration < 4 || params.duration > 15) errors.push(t('validate.durationRange'))
-
+  if (!meta.resolutions.includes(params.resolution)) {
+    errors.push(t('validate.modelResolution', { label: meta.label, res: params.resolution }))
+  }
+  const automatic = meta.family === '2.5' && params.duration === -1
+  if (!automatic && (!Number.isInteger(params.duration) || params.duration < DURATION_MIN || params.duration > meta.maxDuration)) {
+    errors.push(t('validate.durationRange', { min: DURATION_MIN, max: meta.maxDuration }))
+  }
+  if (needsAdaptiveRatio(params, assets) && params.ratio !== 'adaptive') errors.push(t('validate.adaptiveRequired'))
+  if (params.referenceTaskType === 'edit' || params.referenceTaskType === 'extend') {
+    const videos = assets.filter(a => a.role === 'referenceVideo')
+    if (!videos.length || meta.family !== '2.5') errors.push(t('validate.referenceVideoRequired'))
+    if (params.referenceTaskType === 'edit') {
+      if (!automatic) errors.push(t('validate.editAutoDuration'))
+      // 多视频时由模型确定编辑目标；仅在所有候选均不符合时拒绝。
+      if (videos.length && videos.every(a => a.durationMs != null && a.durationMs < 4000)) {
+        errors.push(t('validate.editSourceDuration'))
+      }
+    }
+  }
   return errors
 }
 
-// 仅校验伴随素材状态的错误（数量/体积/时长/互斥/配合），用于实时提示
-export function validateAssets(assets: StoredAsset[]): string[] {
+export function validateAssets(assets: StoredAsset[], model: SeedanceModel = DEFAULT_MODEL): string[] {
   const { t } = useI18nStore()
   const errors: string[] = []
-
-  // 分组
-  const byRole = (role: AssetRole) => assets.filter((a) => a.role === role)
+  const { family, limits } = MODEL_META[model]
+  const is25 = family === '2.5'
+  const byRole = (role: AssetRole) => assets.filter(a => a.role === role)
   const images = byRole('referenceImage')
   const videos = byRole('referenceVideo')
   const audios = byRole('referenceAudio')
-  const firstFrame = byRole('firstFrame')
-  const lastFrame = byRole('lastFrame')
+  const first = byRole('firstFrame')
+  const last = byRole('lastFrame')
 
-  // 数量
-  if (images.length > SEEDANCE_REFERENCE_LIMITS.images) errors.push(t('validate.imagesMax', { n: SEEDANCE_REFERENCE_LIMITS.images }))
-  if (videos.length > SEEDANCE_REFERENCE_LIMITS.videos) errors.push(t('validate.videosMax', { n: SEEDANCE_REFERENCE_LIMITS.videos }))
-  if (audios.length > SEEDANCE_REFERENCE_LIMITS.audios) errors.push(t('validate.audiosMax', { n: SEEDANCE_REFERENCE_LIMITS.audios }))
+  if (images.length > limits.images) errors.push(t('validate.imagesMax', { n: limits.images }))
+  if (videos.length > limits.videos) errors.push(t('validate.videosMax', { n: limits.videos }))
+  if (audios.length > limits.audios) errors.push(t('validate.audiosMax', { n: limits.audios }))
 
-  // 体积
-  if (images.some((a) => a.size > SEEDANCE_REFERENCE_LIMITS.imageMaxBytes)) errors.push(t('validate.imageSize'))
-  if (videos.some((a) => a.size > SEEDANCE_REFERENCE_LIMITS.videoMaxBytes)) errors.push(t('validate.videoSize'))
-  if (audios.some((a) => a.size > SEEDANCE_REFERENCE_LIMITS.audioMaxBytes)) errors.push(t('validate.audioSize'))
+  const mb = 1024 * 1024
+  const oversizedImage = is25
+    ? assets.some(a => a.kind === 'image' && a.size >= 30 * mb)
+    : images.some(a => a.size > 30 * mb)
+  if (oversizedImage) errors.push(t('validate.imageSize'))
+  if (videos.some(a => a.size > limits.videoMaxMB * mb)) errors.push(t('validate.videoSize', { n: limits.videoMaxMB }))
+  if (audios.some(a => a.size > 15 * mb)) errors.push(t('validate.audioSize'))
+  // 只估算本地素材，直传 URL 不计入 Base64 大小。
+  const encodedBytes = assets.reduce((sum, a) => sum + (a.sourceUrl ? 0 : 4 * Math.ceil(a.size / 3)), 0)
+  if (is25 && encodedBytes >= SEEDANCE_25_MAX_REQUEST_BYTES) errors.push(t('validate.requestSize'))
 
-  // 参考视频时长
-  let totalVideoMs = 0
-  for (const v of videos) {
-    if (v.durationMs != null) {
-      if (v.durationMs < SEEDANCE_REFERENCE_LIMITS.videoMinDurationMs || v.durationMs > SEEDANCE_REFERENCE_LIMITS.videoMaxDurationMs) {
-        errors.push(t('validate.videoDuration'))
-      }
-      totalVideoMs += v.durationMs
-    }
+  const max = limits.mediaSeconds
+  const invalidDuration = (a: StoredAsset) => a.durationMs != null && (a.durationMs < 2000 || a.durationMs > max * 1000)
+  const totalMs = (items: StoredAsset[]) => items.reduce((sum, a) => sum + (a.durationMs ?? 0), 0)
+  if (videos.some(invalidDuration)) errors.push(t('validate.videoDuration', { max }))
+  if (is25 && audios.some(invalidDuration)) errors.push(t('validate.audioDuration', { max }))
+  if (totalMs(videos) > max * 1000) errors.push(t('validate.videoTotalDuration', { max }))
+  if (totalMs(audios) > max * 1000) errors.push(t('validate.audioTotalDuration', { max }))
+
+  if (is25 && last.length && !first.length) errors.push(t('validate.firstFrameRequired'))
+  if ((first.length || last.length) && (videos.length || audios.length || (is25 && images.length))) {
+    errors.push(t(is25 ? 'validate.frameReferenceMutex' : 'validate.frameMutex'))
   }
-  if (totalVideoMs > SEEDANCE_REFERENCE_LIMITS.videoTotalMaxDurationMs) errors.push(t('validate.videoTotalDuration'))
-
-  // 参考音频总时长
-  const totalAudioMs = audios.reduce((s, a) => s + (a.durationMs ?? 0), 0)
-  if (totalAudioMs > SEEDANCE_REFERENCE_LIMITS.audioTotalMaxDurationMs) errors.push(t('validate.audioTotalDuration'))
-
-  // 互斥：首尾帧启用时禁用参考视频/音频
-  if ((firstFrame.length || lastFrame.length) && (videos.length || audios.length)) {
-    errors.push(t('validate.frameMutex'))
-  }
-
-  // 参考音频必须配合参考图或参考视频
-  if (audios.length && !images.length && !videos.length && !firstFrame.length && !lastFrame.length) {
+  if (!is25 && audios.length && !images.length && !videos.length && !first.length && !last.length) {
     errors.push(t('validate.audioNeedsCompanion'))
   }
-
   return errors
 }

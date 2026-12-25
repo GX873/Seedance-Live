@@ -1,8 +1,9 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
-import type { StoredAsset, VideoParams } from '@/types'
+import { computed, ref, watch } from 'vue'
+import type { AssetRole, StoredAsset, VideoParams } from '@/types'
 import { defaultParams } from '@/config/options'
-import { resolutionsForModel } from '@/config/models'
+import { DEFAULT_MODEL, MODEL_META, fitModel, knownModel, paramsForInput } from '@/config/models'
+import { useSettingsStore } from './settings'
 import { getAssets } from '@/db/repos'
 
 const STORAGE_KEY = 'seedance-live:composer'
@@ -15,11 +16,9 @@ interface ComposerDraft {
 }
 
 function loadDraft(): ComposerDraft {
-  // 顶级模块加载时可能 Pinia 未就绪，避免在此处调用 useSettingsStore()。
-  // defaultModel 回退使用硬编码默认值 'doubao-seedance-2.0'
   const defaultDraft: ComposerDraft = {
     prompt: '',
-    params: defaultParams('doubao-seedance-2.0'),
+    params: defaultParams(),
     assetIds: [],
     activeMode: 'REF_MODE',
   }
@@ -50,9 +49,20 @@ export const useComposerStore = defineStore('composer', () => {
   // 恢复 localStorage 中的草稿
   const draft = loadDraft()
   prompt.value = draft.prompt
+  // 供应商可能固定了不同的型号，恢复时不能先按草稿型号截短时长。
   params.value = draft.params
   assetIds.value = draft.assetIds
   activeMode.value = draft.activeMode ?? 'REF_MODE'
+
+  const settings = useSettingsStore()
+  const renderParams = computed(() => {
+    const profile = settings.activeProfile
+    // 自定义模板的 model 是独立变量，不继承官方模型的编辑模式和参数约束。
+    if (profile.kind === 'custom') return fitModel(params.value, DEFAULT_MODEL)
+    const model = knownModel(profile.model) ?? knownModel(params.value.model) ?? DEFAULT_MODEL
+    return paramsForInput(fitModel(params.value, model), assets.value)
+  })
+  const modelMeta = computed(() => MODEL_META[renderParams.value.model])
 
   // 草稿持久化：拖动 duration 滑块等高频改动会触发 deep watch，故 debounce 300ms，
   // 避免每次改动都同步写 localStorage；页面关闭前再立即落盘一次防止丢失。
@@ -113,12 +123,14 @@ export const useComposerStore = defineStore('composer', () => {
     params.value = { ...params.value, ...patch }
   }
 
-  // 切换模型时按模型能力钳制分辨率
   function setModel(model: VideoParams['model']) {
-    const next = { ...params.value, model }
-    const allowed = resolutionsForModel(model)
-    if (!allowed.includes(next.resolution)) next.resolution = '720p'
-    params.value = next
+    params.value = fitModel(params.value, model)
+  }
+
+  function canAddAsset(role: AssetRole) {
+    const limits = modelMeta.value.limits
+    const max = { referenceImage: limits.images, referenceVideo: limits.videos, referenceAudio: limits.audios, firstFrame: 1, lastFrame: 1 }
+    return assets.value.filter(a => a.role === role).length < max[role]
   }
 
   function addAsset(asset: StoredAsset) {
@@ -129,6 +141,7 @@ export const useComposerStore = defineStore('composer', () => {
   function removeAsset(id: string) {
     assets.value = assets.value.filter((a) => a.id !== id)
     assetIds.value = assetIds.value.filter((aid) => aid !== id)
+    if (!assets.value.some(a => a.role === 'referenceVideo')) delete params.value.referenceTaskType
   }
 
   // 拖拽排序：拖到谁身上就和谁交换位置（双向对称）；同步 assetIds 顺序
@@ -146,12 +159,12 @@ export const useComposerStore = defineStore('composer', () => {
   function clearAssets() {
     assets.value = []
     assetIds.value = []
+    delete params.value.referenceTaskType
   }
 
   function clearAfterSubmit() {
     prompt.value = ''
-    assets.value = []
-    assetIds.value = []
+    clearAssets()
   }
 
   // 续帧：用某 asset 作为首帧填充
@@ -168,6 +181,8 @@ export const useComposerStore = defineStore('composer', () => {
   return {
     prompt,
     params,
+    renderParams,
+    modelMeta,
     assetIds,
     assets,
     activeMode,
@@ -176,6 +191,7 @@ export const useComposerStore = defineStore('composer', () => {
     setActiveMode,
     patchParams,
     setModel,
+    canAddAsset,
     addAsset,
     removeAsset,
     swapAssets,

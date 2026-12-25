@@ -1,4 +1,5 @@
 import type { AssetRole, StoredAsset, VideoParams } from '@/types'
+import { MODEL_META } from '@/config/models'
 import { resolveAssetForApi } from '@/lib/asset'
 
 // 角色 → 火山 content 数组里的 role 字符串
@@ -49,16 +50,20 @@ export async function buildSeedancePayload(
     content.push({ type, [field]: { url }, role: roleToApiRole(asset.role) })
   }
 
+  const is25 = MODEL_META[params.model]?.family === '2.5'
   const payload: Record<string, unknown> = {
     model: params.model,
     content,
     ratio: params.ratio,
-    resolution: params.resolution,
+    resolution: is25 && params.resolution === '4K' ? '4k' : params.resolution,
     duration: params.duration,
     generate_audio: params.generateAudio,
     watermark: params.watermark,
   }
-  if (params.seed !== undefined && params.seed !== null) {
+  if (is25 && params.referenceTaskType && assets.some(a => a.role === 'referenceVideo')) {
+    payload.omni_reference_task_type = params.referenceTaskType
+  }
+  if (!is25 && params.seed != null) {
     payload.seed = params.seed
   }
   if (params.returnLastFrame) {

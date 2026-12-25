@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { onScopeDispose, ref } from 'vue'
 import type { ProxyConfig, StoredAsset, VideoTask } from '@/types'
 import { generateId } from '@/lib/id'
+import { paramsForInput } from '@/config/models'
 import { validateTask } from '@/lib/validate'
 import { dataUrlToBlob } from '@/lib/blob'
 import {
@@ -101,13 +102,15 @@ export const useTasksStore = defineStore('tasks', () => {
     if (!profile) return { ok: false, error: tr('error.noProvider') }
     if (!profile.apiKey.trim()) return { ok: false, error: tr('error.apiKeyMissing') }
 
-    const errors = validateTask(composer.params, composer.prompt, composer.assets)
+    const params = composer.renderParams
+    const errors = validateTask(params, composer.prompt, composer.assets)
     if (errors.length) return { ok: false, error: errors[0] }
 
     const task: VideoTask = {
       id: generateId(),
       prompt: composer.prompt.trim(),
-      params: { ...composer.params },
+      params: { ...params },
+      modelId: profile.kind === 'seedance' ? profile.model || params.model : undefined,
       assetIds: [...composer.assetIds],
       providerId: profile.id,
       providerKind: profile.kind,
@@ -237,10 +240,12 @@ export const useTasksStore = defineStore('tasks', () => {
       }
 
       const composer = useComposerStore()
+      const params = { ...parent.params, returnLastFrame: true }
       const task: VideoTask = {
         id: generateId(),
         prompt: composer.prompt.trim() || parent.prompt,
-        params: { ...parent.params, returnLastFrame: true },
+        params: parent.providerKind === 'seedance' ? paramsForInput(params, [asset]) : params,
+        modelId: parent.modelId,
         assetIds: [assetId],
         providerId: parent.providerId,
         providerKind: parent.providerKind,

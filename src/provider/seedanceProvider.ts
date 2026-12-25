@@ -1,5 +1,6 @@
-import type { ProviderProfile, ProxyConfig, VideoParams } from '@/types'
+import type { ProviderProfile, ProxyConfig } from '@/types'
 import { httpFetch, buildApiUrl } from '@/net/httpClient'
+import { MODEL_META, SEEDANCE_25_MAX_REQUEST_BYTES } from '@/config/models'
 import { buildSeedancePayload } from './seedancePayload'
 import { log } from '@/lib/logger'
 import { useI18nStore } from '@/stores/i18n'
@@ -46,15 +47,20 @@ export const seedanceProvider: VideoProvider = {
   async submit(ctx: SubmitContext): Promise<{ remoteTaskId: string }> {
     const { t } = useI18nStore()
     const { task, assets, profile, proxy, signal } = ctx
-    // model 覆盖：profile.model 优先
-    const effectiveParams = { ...task.params, model: (profile.model || task.params.model) as VideoParams['model'] }
-    const payload = await buildSeedancePayload(effectiveParams, task.prompt, assets)
+    const payload = await buildSeedancePayload(task.params, task.prompt, assets)
+    payload.model = task.modelId || profile.model || task.params.model
+    const body = JSON.stringify(payload)
+    // 素材预检不含提示词和 JSON 开销；对可能超限的请求按 UTF-8 实际字节数复核。
+    if (MODEL_META[task.params.model]?.family === '2.5' && body.length * 3 > SEEDANCE_25_MAX_REQUEST_BYTES &&
+        new Blob([body]).size > SEEDANCE_25_MAX_REQUEST_BYTES) {
+      throw new Error(t('validate.requestSize'))
+    }
     const url = buildApiUrl(profile.baseUrl, '/contents/generations/tasks')
-    log.info('submit', t('log.submitVolcano', { url }), { model: effectiveParams.model, prompt: task.prompt.slice(0, 80) }, task.id)
+    log.info('submit', t('log.submitVolcano', { url }), { model: payload.model, prompt: task.prompt.slice(0, 80) }, task.id)
     const res = await httpFetch<unknown>(url, {
       method: 'POST',
       headers: authHeaders(profile),
-      body: JSON.stringify(payload),
+      body,
       timeoutSec: ctx.timeoutSec ?? profile.timeout,
       signal,
       proxy,

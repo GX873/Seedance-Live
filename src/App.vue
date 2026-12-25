@@ -1,7 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, watch, ref, computed } from 'vue'
-import { useRoute } from 'vue-router'
-import { storeToRefs } from 'pinia'
+import { onMounted, watch, ref } from 'vue'
 import { useTasksStore } from '@/stores/tasks'
 import { useSettingsStore } from '@/stores/settings'
 import { useLogsStore } from '@/stores/logs'
@@ -9,65 +7,28 @@ import { useComposerStore } from '@/stores/composer'
 import { useI18nStore } from '@/stores/i18n'
 import { useThemeStore } from '@/stores/theme'
 import { useToastStore } from '@/stores/toast'
-import GlobalBackground from '@/components/common/GlobalBackground.vue'
+import Icon from '@/components/common/Icon.vue'
 import Toast from '@/components/common/Toast.vue'
 
 const tasks = useTasksStore()
 const settings = useSettingsStore()
 const logs = useLogsStore()
 const composer = useComposerStore()
-// locale 必须经 storeToRefs 解构才能保持响应式：直接解构会拿到快照值，
-// 导致语言切换键自身的文案不随点击刷新（item 1）。t/toggleLocale 是函数，可直接解构。
-const i18n = useI18nStore()
-const { locale } = storeToRefs(i18n)
-const { t, toggleLocale } = i18n
+const { t, toggleLocale } = useI18nStore()
 const theme = useThemeStore()
 const toast = useToastStore()
-const route = useRoute()
+const links = [
+  ['/', 'studio', 'nav.index'], ['/history', 'history', 'nav.archive'],
+  ['/settings', 'settings', 'nav.system'], ['/logs', 'logs', 'nav.terminal'],
+] as const
+const providers = ref<HTMLDetailsElement>()
 
-// 布局用的首页标志：与路由解耦，仅在路由过渡"空档"（旧页已离场、新页未可见）切换。
-// 避免 out-in 过渡期间 isHome 立即翻转导致 main 高度突变、旧页"放大再消失"。
-const layoutIsHome = ref(route.path === '/')
-function syncLayoutToRoute() {
-  layoutIsHome.value = route.path === '/'
-}
-
-// ===== 主题切换动效 =====
-const shockwave = ref(false)
-const soak = ref(false)
-const flash = ref(false)
-const logoCharging = ref(false)
-let effectTimer: number | undefined
-const isLight = computed(() => theme.isLight)
-
-function playThemeTransition() {
-  if (!theme.transition) return
-  // 清理上一次未完成的计时
-  if (effectTimer) window.clearTimeout(effectTimer)
-  // Logo 充能
-  logoCharging.value = true
-  // 冲击波 + 能量浸染
-  shockwave.value = true
-  soak.value = true
-  // 浅色主题切换时叠加白光闪现，掩盖黑→白切换的突兀感
-  if (isLight.value) flash.value = true
-  effectTimer = window.setTimeout(() => {
-    shockwave.value = false
-    soak.value = false
-    flash.value = false
-    logoCharging.value = false
-    effectTimer = undefined
-  }, 800)
-}
-
-function onLogoClick() {
-  theme.cycleTheme()
-  playThemeTransition()
+function closeProviders() {
+  if (providers.value) providers.value.open = false
 }
 
 onMounted(async () => {
   logs.setVerbose(settings.settings.verboseLogs)
-  // 并发：水合编辑器素材（刷新后恢复）+ 恢复未完成任务轮询
   const initResults = await Promise.allSettled([composer.initAssets(), tasks.initTasks()])
   if (initResults.some((result) => result.status === 'rejected')) {
     toast.show(t('toast.storageUnavailable'), 'error', 7000)
@@ -77,127 +38,88 @@ onMounted(async () => {
   }
 })
 
-// 清理主题切换动效计时器，避免卸载瞬间泄漏
-onBeforeUnmount(() => {
-  if (effectTimer) window.clearTimeout(effectTimer)
-})
-
 watch(() => settings.settings.verboseLogs, (v) => logs.setVerbose(v))
+watch(() => theme.transition, (on) => {
+  document.documentElement.dataset.motion = on ? 'on' : 'off'
+}, { immediate: true })
 </script>
 
 <template>
   <Toast />
-  <!-- Full-screen background managed in style.css on body -->
-  <GlobalBackground />
-  <div class="h-full overflow-hidden flex flex-col z-10 relative">
-    <header
-      class="z-20 w-full pt-8 pb-4"
-      :class="layoutIsHome ? 'absolute top-0 left-0' : 'sticky top-0'"
-    >
-      <div class="mx-auto flex max-w-7xl items-center justify-between px-8">
-        <!-- Logo Area：点击 Logo 切换主题；白粉主题下 logo 为爱莉西雅刻印 -->
-        <div class="flex items-center gap-4 opacity-90">
-          <button
-            type="button"
-            class="bg-transparent p-0 border-0 cursor-pointer"
-            :aria-label="t('theme.cycleTooltip')"
-            :title="t('theme.cycleTooltip')"
-            @click="onLogoClick"
-          >
-            <img
-              :src="`/images/${theme.logoFile}`"
-              class="logo-glow h-10 w-auto object-contain transition-transform"
-              :class="{ 'logo-charging': logoCharging }"
-              alt="SEEDANCE LIVE"
-            />
+  <div class="min-h-dvh" @click="closeProviders" @keydown.esc="closeProviders">
+    <header>
+      <div class="topbar">
+        <router-link to="/" class="brand">
+          <img src="/favicon.svg" width="38" height="38" alt="" />
+          <span>Seedance <em>Live</em></span>
+        </router-link>
+        <nav>
+          <router-link v-for="[path, icon, key] in links" :key="path" :to="path">
+            <Icon :name="icon" />{{ t(key) }}
+          </router-link>
+        </nav>
+        <div class="tools">
+          <button class="icon-btn" :title="t('lang.toggle')" @click="toggleLocale">
+            <Icon name="globe" />{{ t('lang.rawZh') }}
           </button>
-          <span class="font-sans font-black text-2xl tracking-widest text-th-text-primary uppercase leading-none">
-            SEEDANCE <span class="text-th-accent font-light">LIVE</span>
-          </span>
-          <!-- 语言切换：仅切换实用性文本，显示为方括号修饰风格，例如 [ 中 ] / [ EN ] -->
-          <button
-            class="ml-4 font-mono text-xs tracking-wider text-th-text-muted hover:text-th-accent transition-colors duration-300 translate-y-[2px]"
-            :title="t('lang.toggle')"
-            @click="toggleLocale"
-          >
-            [ {{ locale === 'zh' ? '中' : 'EN' }} ]
-          </button>
-        </div>
-
-        <!-- Navigation Area -->
-        <div class="flex items-center gap-8 -translate-y-2">
-          <router-link
-            to="/"
-            class="group relative flex flex-col items-center justify-center w-28 font-sans font-bold text-sm tracking-[0.2em] transition-colors duration-300 text-th-text-secondary hover:text-th-text-primary uppercase"
-            active-class="!text-th-text-primary"
-          >
-            <span>{{ t('nav.index') }}</span>
-            <!-- Active Indicator Underline -->
-            <div class="absolute -bottom-4 left-1/2 -translate-x-1/2 h-0.5 w-0 bg-th-accent transition-[width] duration-300 group-[.router-link-exact-active]:w-full"></div>
-          </router-link>
-
-          <router-link
-            to="/history"
-            class="group relative flex flex-col items-center justify-center w-28 font-sans font-bold text-sm tracking-[0.2em] transition-colors duration-300 text-th-text-secondary hover:text-th-text-primary uppercase"
-            active-class="!text-th-text-primary"
-          >
-            <span>{{ t('nav.archive') }}</span>
-            <div class="absolute -bottom-4 left-1/2 -translate-x-1/2 h-0.5 w-0 bg-th-accent transition-[width] duration-300 group-[.router-link-exact-active]:w-full"></div>
-          </router-link>
-
-          <router-link
-            to="/settings"
-            class="group relative flex flex-col items-center justify-center w-28 font-sans font-bold text-sm tracking-[0.2em] transition-colors duration-300 text-th-text-secondary hover:text-th-text-primary uppercase"
-            active-class="!text-th-text-primary"
-          >
-            <span>{{ t('nav.system') }}</span>
-            <div class="absolute -bottom-4 left-1/2 -translate-x-1/2 h-0.5 w-0 bg-th-accent transition-[width] duration-300 group-[.router-link-exact-active]:w-full"></div>
-          </router-link>
-
-          <router-link
-            to="/logs"
-            class="group relative flex flex-col items-center justify-center w-28 font-sans font-bold text-sm tracking-[0.2em] transition-colors duration-300 text-th-text-secondary hover:text-th-text-primary uppercase"
-            active-class="!text-th-text-primary"
-          >
-            <span>{{ t('nav.terminal') }}</span>
-            <div class="absolute -bottom-4 left-1/2 -translate-x-1/2 h-0.5 w-0 bg-th-accent transition-[width] duration-300 group-[.router-link-exact-active]:w-full"></div>
-          </router-link>
+          <details ref="providers" class="relative" @click.stop
+            @focusout="!providers?.contains($event.relatedTarget as Node) && closeProviders()">
+            <summary class="btn" :title="t('wb.selectProvider')">
+              <Icon name="layers" :size="16" class="text-th-accent" />
+              <span class="truncate">{{ settings.activeProfile?.name || t('wb.selectProvider') }}</span>
+              <Icon name="down" :size="14" />
+            </summary>
+            <div class="provider-menu panel" @click="closeProviders">
+              <button v-for="p in settings.settings.profiles" :key="p.id" :aria-pressed="p.id === settings.activeProfile?.id"
+                @click="settings.setActiveProfile(p.id)">
+                <span class="flex-1">{{ p.name }}<small v-if="p.model" class="block text-th-text-muted">{{ p.model }}</small></span>
+                <Icon v-if="p.id === settings.activeProfile?.id" name="check" :size="15" />
+              </button>
+              <router-link to="/settings?tab=provider"><Icon name="settings" :size="16" />{{ t('wb.configureProviders') }}</router-link>
+            </div>
+          </details>
         </div>
       </div>
     </header>
-
-    <main class="flex-1 w-full max-w-7xl mx-auto overflow-hidden relative">
-      <router-view v-slot="{ Component }">
-        <transition
-          name="fly-through"
-          mode="out-in"
-          @after-leave="syncLayoutToRoute"
-          @before-enter="syncLayoutToRoute"
-        >
-          <component :is="Component" />
-        </transition>
-      </router-view>
-    </main>
+    <main><router-view /></main>
   </div>
-
-  <!-- 主题切换仪式动效 overlay -->
-  <Teleport to="body">
-    <!-- 能量浸染蒙版（主题色极淡，读 <html> 主题变量，切换时已同步更新） -->
-    <div
-      v-if="soak"
-      class="theme-soak-overlay fixed inset-0 pointer-events-none z-[100] bg-[var(--th-accent)]"
-    ></div>
-    <!-- 浅色主题白光闪现 -->
-    <div
-      v-if="flash"
-      class="theme-flash-overlay fixed inset-0 pointer-events-none z-[101] bg-white"
-    ></div>
-    <!-- 冲击波环（读 <html> 主题变量，无需 inline 覆盖） -->
-    <div
-      v-if="shockwave"
-      class="fixed inset-0 pointer-events-none z-[102] flex items-center justify-center"
-    >
-      <div class="theme-shockwave-ring"></div>
-    </div>
-  </Teleport>
 </template>
+
+<style scoped>
+header { position: sticky; top: 0; z-index: 30; border-bottom: 1px solid #ffffff12; background: #101012f5; backdrop-filter: blur(20px); }
+.topbar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; width: min(100% - 2 * var(--edge), 1480px); margin: auto; height: var(--bar); }
+.brand, nav, nav a, .tools { display: flex; align-items: center; }
+.brand { gap: 10px; font-size: 22px; letter-spacing: -.75px; font-weight: 650; width: fit-content; }
+.brand em { color: var(--th-accent); font: italic 1.09em Georgia, serif; }
+nav { height: 100%; gap: clamp(12px, 2.6vw, 48px); }
+nav a { gap: 8px; height: 100%; position: relative; padding: 0 6px; font-weight: 500; color: #aaa9ae; }
+nav a:hover { color: white; }
+nav a.router-link-active, .provider-menu button[aria-pressed=true] { color: var(--th-accent); }
+nav a.router-link-active::after { content: ''; position: absolute; inset: auto 0 -1px; background: currentColor; height: 2px; }
+.tools { justify-self: end; gap: clamp(10px, 1.6vw, 24px); }
+.tools .btn { max-width: 176px; border-radius: 22px; font-size: 13px; background: #1b1b1d; }
+.provider-menu { position: absolute; right: 0; top: calc(100% + 12px); width: min(275px, 89vw); max-height: 60dvh; overflow: auto; padding: 6px; border-radius: 13px; box-shadow: 0 10px 50px #0008; }
+.provider-menu > * { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; text-align: left; border-radius: 8px; }
+.provider-menu a { color: var(--th-text-secondary); }
+.provider-menu > *:hover { background: var(--th-bg-elevated); }
+@media(max-width: 1060px) {
+  .topbar { display: flex; justify-content: space-between; }
+  nav { gap: 10px; }
+  .tools .btn { max-width: 148px; }
+}
+@media(max-width: 800px) {
+  .topbar { display: grid; grid-template-columns: repeat(2, auto); grid-template-rows: 58px 1fr; }
+  .brand { font-size: 18px; gap: 5px; }
+  .brand img { width: 29px; }
+  nav { grid-column: 1/-1; grid-row: 2; justify-content: space-between; gap: 0; }
+  nav a { padding: 0 4px; font-size: 13px; gap: 6px; }
+  .tools { gap: 4px; }
+  .tools .btn { max-width: 118px; font-size: 12px; min-height: 33px; padding: 4px 9px; gap: 4px; }
+  .tools .btn > svg:first-child { display: none; }
+}
+@media(max-width: 374px) {
+  .tools .btn { max-width: 76px; }
+  .brand { font-size: 16px; }
+  nav a { flex-direction: column; justify-content: center; gap: 1px; font-size: 11px; }
+}
+</style>
