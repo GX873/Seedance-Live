@@ -2,7 +2,7 @@ import type { ProviderProfile, ProxyConfig } from '@/types'
 import { httpFetch, buildApiUrl } from '@/net/httpClient'
 import { MODEL_META, SEEDANCE_25_MAX_REQUEST_BYTES } from '@/config/models'
 import { buildSeedancePayload } from './seedancePayload'
-import { log } from '@/lib/logger'
+import { log, redactJson } from '@/lib/logger'
 import { useI18nStore } from '@/stores/i18n'
 import type { PollResult, SubmitContext, VideoProvider } from './types'
 
@@ -56,7 +56,6 @@ export const seedanceProvider: VideoProvider = {
       throw new Error(t('validate.requestSize'))
     }
     const url = buildApiUrl(profile.baseUrl, '/contents/generations/tasks')
-    log.info('submit', t('log.submitVolcano', { url }), { model: payload.model, prompt: task.prompt.slice(0, 80) }, task.id)
     const res = await httpFetch<unknown>(url, {
       method: 'POST',
       headers: authHeaders(profile),
@@ -65,9 +64,9 @@ export const seedanceProvider: VideoProvider = {
       signal,
       proxy,
       logCategory: 'submit',
+      redactApiKey: profile.apiKey,
       taskId: task.id,
     })
-    log.debug('submit', t('log.rawSubmitResponse'), res, task.id)
     const remoteTaskId = extractTaskId(res)
     log.info('submit', t('log.enqueuedLocal', { id: remoteTaskId }), undefined, task.id)
     await ctx.onEnqueued(remoteTaskId)
@@ -89,9 +88,10 @@ export const seedanceProvider: VideoProvider = {
       signal,
       proxy,
       logCategory: 'poll',
+      redactApiKey: profile.apiKey,
       retry: { retries: 2 },
     })
-    log.debug('poll', t('log.rawPollResponse'), res)
+    log.debug('poll', t('log.rawPollResponse'), redactJson(res, profile.apiKey))
     const task = parseTask(res)
     const status = (task.status ?? '').toLowerCase()
     if (status === 'succeeded') {

@@ -43,7 +43,7 @@ function measureEl(el: Element | unknown) {
 </script>
 
 <template>
-  <div ref="scrollRef" class="overflow-auto h-full">
+  <div ref="scrollRef" class="overflow-auto h-full [overflow-anchor:none]">
     <slot name="decorations" />
     <div v-if="!items.length" class="h-full">
       <slot name="empty" />

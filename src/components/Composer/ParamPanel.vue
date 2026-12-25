@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import Icon from '@/components/common/Icon.vue'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import WatermarkEditor from '@/components/common/WatermarkEditor.vue'
+import type { TextWatermark } from '@/types'
 import { useComposerStore } from '@/stores/composer'
 import { useSettingsStore } from '@/stores/settings'
 import { useI18nStore } from '@/stores/i18n'
@@ -33,9 +35,19 @@ function stepSeed(delta: number) {
 }
 
 const flags = [
-  ['generateAudio', 'param.audioGen'], ['returnLastFrame', 'param.lastFrame'], ['watermark', 'param.watermark'],
+  ['generateAudio', 'param.audioGen'], ['returnLastFrame', 'param.lastFrame'],
 ] as const
-const enabledFlags = computed(() => flags.filter(([key]) => params.value[key]).map(([,key]) => t(key)))
+const editingMark = ref(false)
+const enabledFlags = computed(() => {
+  const labels = flags.filter(([key]) => params.value[key]).map(([, key]) => t(key))
+  if (params.value.customWatermark) labels.push(t('mark.custom'))
+  else if (params.value.watermark) labels.push(t('mark.provider'))
+  return labels
+})
+function applyMark(mark?: TextWatermark) {
+  composer.setWatermark(mark ?? false)
+  editingMark.value = false
+}
 const sizes: Record<string, [number, number]> = {
   '16:9': [22, 13], '9:16': [11, 18], '1:1': [16, 16], '4:3': [19, 14], '3:4': [13, 17], '21:9': [23, 10],
 }
@@ -96,6 +108,24 @@ const durationPercent = computed(() => (params.value.duration - DURATION_MIN) / 
         class="flex items-center justify-between min-h-9 text-sm" @click="composer.patchParams({ [flag]: !params[flag] })">
         {{ t(label) }}<span class="switch"></span>
       </button>
+      <div class="mt-2">
+        <div class="field-label">{{ t('wb.watermark') }}</div>
+        <div class="segments" role="group" :aria-label="t('wb.watermark')">
+          <button :aria-pressed="!params.watermark && !params.customWatermark" @click="composer.setWatermark(false)">{{ t('common.off') }}</button>
+          <button :aria-pressed="!!params.customWatermark" @click="editingMark = true">{{ t('mark.custom') }}</button>
+          <button :aria-pressed="params.watermark" :disabled="!composer.supportsProviderWatermark" @click="composer.setWatermark(true)">{{ t('mark.provider') }}</button>
+        </div>
+        <button v-if="params.customWatermark" class="mt-2 w-full flex items-center gap-2 text-[13px]" @click="editingMark = true">
+          <span class="rounded-full w-3 h-3 shrink-0 border border-th-border" :style="{ backgroundColor: params.customWatermark.color }"></span>
+          <span class="truncate">{{ params.customWatermark.text }}</span>
+          <span class="ml-auto text-th-accent shrink-0">{{ t('mark.edit') }}</span>
+        </button>
+        <p v-if="!composer.supportsProviderWatermark || params.watermark" class="mt-2 text-xs text-th-text-secondary">
+          {{ t(composer.supportsProviderWatermark ? 'mark.providerHint' : 'mark.templateHint') }}
+        </p>
+        <WatermarkEditor v-if="editingMark" :initial="params.customWatermark ?? composer.watermarkPreset" :ratio="params.ratio"
+          @close="editingMark = false" @save="applyMark" />
+      </div>
       <div v-if="!is25" class="mt-2">
         <label for="seed" class="field-label">{{ t('param.randSeed') }}</label>
         <div class="flex gap-1 items-center">

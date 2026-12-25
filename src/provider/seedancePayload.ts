@@ -1,3 +1,4 @@
+import { providerWatermark } from '@/lib/watermark'
 import type { AssetRole, StoredAsset, VideoParams } from '@/types'
 import { MODEL_META } from '@/config/models'
 import { resolveAssetForApi } from '@/lib/asset'
@@ -58,7 +59,7 @@ export async function buildSeedancePayload(
     resolution: is25 && params.resolution === '4K' ? '4k' : params.resolution,
     duration: params.duration,
     generate_audio: params.generateAudio,
-    watermark: params.watermark,
+    watermark: providerWatermark(params),
   }
   if (is25 && params.referenceTaskType && assets.some(a => a.role === 'referenceVideo')) {
     payload.omni_reference_task_type = params.referenceTaskType

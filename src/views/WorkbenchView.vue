@@ -4,12 +4,14 @@ import { useComposerStore } from '@/stores/composer'
 import { useTasksStore } from '@/stores/tasks'
 import { useThemeStore } from '@/stores/theme'
 import { useI18nStore } from '@/stores/i18n'
-import { useTaskMedia, useTaskActions } from '@/composables/useTaskItem'
+import { useTaskMedia } from '@/composables/useTaskItem'
 import { ARTWORKS, artworkUrl, type Artwork } from '@/config/themes'
 import Composer from '@/components/Composer/Composer.vue'
 import GlobalBackground from '@/components/common/GlobalBackground.vue'
 import Modal from '@/components/common/Modal.vue'
 import Icon from '@/components/common/Icon.vue'
+import TaskVideo from '@/components/Gallery/TaskVideo.vue'
+import TaskDownload from '@/components/Gallery/TaskDownload.vue'
 import TaskDetail from '@/components/Gallery/TaskDetail.vue'
 
 const composer = useComposerStore()
@@ -22,7 +24,6 @@ const running = computed(() => tasks.tasks.find(task => task.status === 'running
 const latest = computed(() => running.value ?? tasks.tasks[0])
 const result = computed(() => latest.value?.status === 'succeeded' ? latest.value : undefined)
 const { videoUrl, coverUrl } = useTaskMedia(() => result.value)
-const { download } = useTaskActions(() => result.value, videoUrl)
 const params = computed(() => latest.value?.params ?? composer.renderParams)
 const stage = ref<HTMLElement>()
 const editor = ref<InstanceType<typeof Composer>>()
@@ -53,12 +54,12 @@ const canExpand = document.fullscreenEnabled
             <button v-if="latest" class="flex items-center gap-1 text-th-accent" @click="detailId = latest.id">
               {{ t('wb.detail') }}<Icon name="arrow" :size="14" />
             </button>
-            <button v-if="videoUrl" class="icon-btn" :title="t('gallery.download')" @click="download"><Icon name="download" /></button>
+            <TaskDownload v-if="videoUrl && result" :task="result" :video-url="videoUrl" compact />
             <button v-if="canExpand" class="icon-btn" :title="t('wb.expand')" @click="expand"><Icon name="expand" :size="20" /></button>
           </div>
         </div>
         <div ref="stage" class="stage">
-          <video v-if="videoUrl" :src="videoUrl" :poster="coverUrl || undefined" controls playsinline preload="metadata" />
+          <TaskVideo v-if="videoUrl && result" :src="videoUrl" :poster="coverUrl" :mark="result.params.customWatermark" />
           <img v-else-if="coverUrl" :src="coverUrl" class="h-full w-full object-contain" alt="" />
           <template v-else>
             <GlobalBackground v-if="!latest" />
@@ -113,7 +114,6 @@ const canExpand = document.fullscreenEnabled
 .stage { position: relative; display: grid; place-items: center; aspect-ratio: 16/9; margin-block: 14px 16px; border-radius: 12px; overflow: hidden; background: #09090b; }
 .stage:fullscreen { margin: 0; border-radius: 0; }
 .stage:fullscreen img { object-fit: contain; }
-.stage video { position: absolute; width: 100%; height: 100%; }
 .example { position: absolute; bottom: 16px; left: 16px; display: flex; align-items: center; gap: 7px; font-size: 12px; padding: 6px 11px; border-radius: 8px; background: #14131199; backdrop-filter: blur(8px); border: 1px solid #ffffff25; }
 .example:hover { color: var(--th-accent); }
 .preview-info, .preview-info span { display: flex; align-items: center; gap: 6px; }

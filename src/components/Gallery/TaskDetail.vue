@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import type { TextWatermark } from '@/types'
+import { useToastStore } from '@/stores/toast'
+import WatermarkEditor from '@/components/common/WatermarkEditor.vue'
+import TaskVideo from './TaskVideo.vue'
 import { useI18nStore } from '@/stores/i18n'
 import { useTasksStore } from '@/stores/tasks'
 import { MODEL_META } from '@/config/models'
@@ -25,19 +29,40 @@ const elapsedSec = computed(() => {
 })
 const flags = [
   ['generateAudio', 'param.audioGen'], ['returnLastFrame', 'param.lastFrame'],
-  ['watermark', 'param.watermark'], ['webSearch', 'gallery.web'],
+  ['webSearch', 'gallery.web'],
 ] as const
+const editingMark = ref(false)
+const savingMark = ref(false)
+const toast = useToastStore()
+async function saveMark(customWatermark?: TextWatermark) {
+  const current = task.value
+  if (!current || savingMark.value) return
+  savingMark.value = true
+  try {
+    await tasks.updateTask(current.id, { params: { ...current.params, customWatermark } })
+    editingMark.value = false
+  } catch {
+    toast.show(t('mark.saveError'), 'error')
+  } finally {
+    savingMark.value = false
+  }
+}
 </script>
 
 <template>
   <Modal :show="show" :title="t('gallery.detail')" width="820px" @close="emit('close')">
     <div v-if="task" class="space-y-5">
       <div class="relative aspect-video max-h-[46dvh] w-full rounded-xl overflow-hidden bg-th-bg-base">
-        <video v-if="videoUrl" :src="videoUrl" controls autoplay playsinline class="absolute inset-0 h-full w-full object-contain" />
+        <TaskVideo v-if="videoUrl" :src="videoUrl" :mark="task.params.customWatermark" autoplay />
         <img v-else-if="coverUrl" :src="coverUrl" class="absolute inset-0 h-full w-full object-contain" alt="" />
         <div v-else class="empty-state h-full"><Icon name="film" :size="32" />{{ t('gallery.noVideo') }}</div>
       </div>
-      <TaskActions :task="task" :video-url="videoUrl" @close="emit('close')" />
+      <TaskActions :task="task" :video-url="videoUrl" @close="emit('close')">
+        <button v-if="videoUrl && !task.params.watermark" class="btn" @click="editingMark = true">{{ t('mark.edit') }}</button>
+      </TaskActions>
+      <WatermarkEditor v-if="editingMark" :initial="task.params.customWatermark" :ratio="task.params.ratio"
+        :video-url="videoUrl" :removable="!!task.params.customWatermark" :saving="savingMark"
+        @save="saveMark" @close="editingMark = false" />
       <TaskChain :chain="chain" :active-id="task.id" @select="emit('select', $event)" />
       <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] text-th-text-secondary">
         <span class="text-th-accent">{{ t('status.' + (task.status === 'running' && task.recoverable ? 'reconnecting' : task.status)) }}</span>
@@ -63,6 +88,11 @@ const flags = [
         <div><dt>{{ t('param.aspectRatio') }}</dt><dd>{{ task.params.ratio === 'adaptive' ? t('param.autoRatio') : task.params.ratio }}</dd></div>
         <div><dt>{{ t('param.resolution') }}</dt><dd>{{ task.params.resolution }}</dd></div>
         <div><dt>{{ t('param.duration') }}</dt><dd>{{ task.params.duration === -1 ? t('param.auto') : task.params.duration + 's' }}</dd></div>
+        <div>
+          <dt>{{ t('wb.watermark') }}</dt>
+          <dd v-if="task.params.customWatermark" class="break-words">{{ t('mark.custom') }} · {{ task.params.customWatermark.text }}</dd>
+          <dd v-else>{{ t(task.params.watermark ? 'mark.provider' : 'common.off') }}</dd>
+        </div>
         <div v-for="[flag, label] in flags" :key="flag">
           <dt>{{ t(label) }}</dt><dd>{{ t(task.params[flag] ? 'common.on' : 'common.off') }}</dd>
         </div>

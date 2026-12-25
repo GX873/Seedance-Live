@@ -31,7 +31,7 @@ export function createDefaultSeedanceProfile(): ProviderProfile {
   }
 }
 
-// 默认 custom profile：预置 3 字段 body 模板（名称按当前 locale 本地化）
+// 默认 custom profile：预置 body 模板（名称按当前 locale 本地化）
 export function createDefaultCustomProfile(): ProviderProfile {
   return {
     id: generateId(),

@@ -3,6 +3,7 @@ import { onScopeDispose, ref } from 'vue'
 import type { ProxyConfig, StoredAsset, VideoTask } from '@/types'
 import { generateId } from '@/lib/id'
 import { paramsForInput } from '@/config/models'
+import { normalizeWatermark, providerWatermark } from '@/lib/watermark'
 import { validateTask } from '@/lib/validate'
 import { dataUrlToBlob } from '@/lib/blob'
 import {
@@ -109,7 +110,10 @@ export const useTasksStore = defineStore('tasks', () => {
     const task: VideoTask = {
       id: generateId(),
       prompt: composer.prompt.trim(),
-      params: { ...params },
+      params: {
+        ...params, watermark: providerWatermark(params),
+        customWatermark: params.customWatermark && normalizeWatermark(params.customWatermark),
+      },
       modelId: profile.kind === 'seedance' ? profile.model || params.model : undefined,
       assetIds: [...composer.assetIds],
       providerId: profile.id,
@@ -131,6 +135,7 @@ export const useTasksStore = defineStore('tasks', () => {
       return { ok: false, error: message }
     }
 
+    composer.setWatermark(false)
     if (settings.settings.clearComposerAfterSubmit) composer.clearAfterSubmit()
     void runner.execute(task.id)
     return { ok: true, taskId: task.id }
@@ -240,7 +245,10 @@ export const useTasksStore = defineStore('tasks', () => {
       }
 
       const composer = useComposerStore()
-      const params = { ...parent.params, returnLastFrame: true }
+      const params = {
+        ...parent.params, returnLastFrame: true, watermark: false,
+        customWatermark: parent.params.customWatermark && normalizeWatermark(parent.params.customWatermark),
+      }
       const task: VideoTask = {
         id: generateId(),
         prompt: composer.prompt.trim() || parent.prompt,
