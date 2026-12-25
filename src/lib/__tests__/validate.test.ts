@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
-import { validateTask } from '@/lib/validate'
+import { validateAssets, validateTask } from '@/lib/validate'
+import { SEEDANCE_25, SEEDANCE_25_FLASH } from '@/config/models'
 import { defaultParams } from '@/config/options'
 import type { StoredAsset, VideoParams } from '@/types'
 
@@ -61,5 +62,75 @@ describe('validateTask', () => {
     )
     const errors = validateTask(params, 'x', assets)
     expect(errors.some((e) => e.includes('参考视频最多 3 个'))).toBe(true)
+  })
+})
+
+describe('Seedance 2.5', () => {
+  const params = defaultParams(SEEDANCE_25)
+  const video = asset({ role: 'referenceVideo', kind: 'video', durationMs: 3000 })
+  const audio = asset({ role: 'referenceAudio', kind: 'audio', durationMs: 3000 })
+  const image = asset({})
+
+  it.each([SEEDANCE_25, SEEDANCE_25_FLASH] as const)('%s 支持自动和 4–30 秒的整数时长', model => {
+    for (const duration of [-1, 4, 30]) expect(validateTask({ ...params, model, duration }, 'x', [])).toEqual([])
+    for (const duration of [3, 4.5, 31]) expect(validateTask({ ...params, model, duration }, 'x', [])).toHaveLength(1)
+  })
+
+  it('保留 2.0 时长限制和 Flash 分辨率限制', () => {
+    for (const duration of [-1, 16]) expect(validateTask({ ...defaultParams(), duration }, 'x', [])).toHaveLength(1)
+    for (const resolution of ['1080p', '4K'] as const) {
+      expect(validateTask({ ...params, resolution }, 'x', [])).toEqual([])
+      expect(validateTask({ ...defaultParams(SEEDANCE_25_FLASH), resolution }, 'x', [])).toHaveLength(1)
+    }
+  })
+
+  it.each([
+    { model: SEEDANCE_25, images: 30, videos: 10, audios: 10 },
+    { model: SEEDANCE_25_FLASH, images: 10, videos: 5, audios: 5 },
+  ] as const)('$model 各种参考素材可同时达到上限，但不能多一项', ({ model, images, videos, audios }) => {
+    const full = [...Array(images).fill(image), ...Array(videos).fill(video), ...Array(audios).fill(audio)]
+    expect(validateAssets(full, model)).toEqual([])
+    for (const extra of [image, video, audio]) {
+      expect(validateAssets([...full, { ...extra, durationMs: undefined }], model)).toHaveLength(1)
+    }
+  })
+
+  it('音频可单独使用，视频和音频按各自的单条及总时长限制校验', () => {
+    for (const input of [audio, video]) {
+      expect(validateAssets([{ ...input, durationMs: 2000 }], SEEDANCE_25)).toEqual([])
+      expect(validateAssets([{ ...input, durationMs: 1999 }], SEEDANCE_25)).toHaveLength(1)
+      expect(validateAssets([{ ...input, durationMs: 30000 }], SEEDANCE_25)).toEqual([])
+      expect(validateAssets([{ ...input, durationMs: 30001 }], SEEDANCE_25)).toHaveLength(2)
+      expect(validateAssets([input, { ...input, durationMs: 27001 }], SEEDANCE_25)).toHaveLength(1)
+    }
+  })
+
+  it('区分单文件限制、URL 和本地素材 Base64 请求大小', () => {
+    const mb = 1024 * 1024
+    const remote = { ...video, sourceUrl: 'https://cdn.example.com/v.mp4' }
+    expect(validateAssets([{ ...remote, size: 200 * mb }], SEEDANCE_25)).toEqual([])
+    expect(validateAssets([{ ...remote, size: 200 * mb + 1 }], SEEDANCE_25)).toHaveLength(1)
+    expect(validateAssets([{ ...video, size: 48 * mb }], SEEDANCE_25)[0]).toContain('64 MB')
+    expect(validateAssets([{ ...image, size: 30 * mb }], SEEDANCE_25)).toHaveLength(1)
+    expect(validateAssets([{ ...audio, size: 15 * mb + 1 }], SEEDANCE_25)).toHaveLength(1)
+  })
+
+  it('首尾帧要求自适应画幅、首帧且不能混用参考素材', () => {
+    const first = asset({ role: 'firstFrame' })
+    const last = asset({ role: 'lastFrame' })
+    expect(validateTask(params, 'x', [first])).toHaveLength(1)
+    expect(validateTask({ ...params, ratio: 'adaptive' }, 'x', [first, last])).toEqual([])
+    expect(validateAssets([last], SEEDANCE_25)).toHaveLength(1)
+    expect(validateAssets([first, image], SEEDANCE_25)).toHaveLength(1)
+  })
+
+  it('编辑需要自动时长、视频及至少一个可能的 4–30 秒编辑目标', () => {
+    const edit: VideoParams = { ...params, duration: -1, ratio: 'adaptive', referenceTaskType: 'edit' }
+    const valid = { ...video, durationMs: 4000 }
+    expect(validateTask(edit, 'x', [])).toHaveLength(1)
+    expect(validateTask(edit, 'x', [video])).toHaveLength(1)
+    expect(validateTask(edit, 'x', [valid, video])).toEqual([])
+    expect(validateTask({ ...edit, duration: 5 }, 'x', [valid])).toHaveLength(1)
+    expect(validateTask({ ...edit, referenceTaskType: 'extend', duration: 5 }, 'x', [video])).toEqual([])
   })
 })

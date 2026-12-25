@@ -118,7 +118,7 @@ export function useTaskActions(getTask: () => VideoTask | undefined, videoUrl: R
     const task = getTask()
     if (!task) return
     composer.setPrompt(task.prompt)
-    composer.patchParams({ ...task.params })
+    composer.patchParams({ referenceTaskType: undefined, ...task.params })
     toast.show(t('toast.configLoaded'), 'info')
   }
 

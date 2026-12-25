@@ -4,12 +4,15 @@ import { useComposerStore } from '@/stores/composer'
 import { useToastStore } from '@/stores/toast'
 import { useI18nStore } from '@/stores/i18n'
 import { ingestFile, fileMatchesRole } from '@/lib/asset'
-import { SEEDANCE_REFERENCE_LIMITS } from '@/config/models'
 import { getBlob, putAsset } from '@/db/repos'
 import { arrayBufferToBlob, isDirectUrl } from '@/lib/blob'
 import type { AssetRole, StoredAsset } from '@/types'
 
+import Icon from '@/components/common/Icon.vue'
+import Modal from '@/components/common/Modal.vue'
+
 const composer = useComposerStore()
+const limits = computed(() => composer.modelMeta.limits)
 const toast = useToastStore()
 const { t } = useI18nStore()
 
@@ -46,12 +49,7 @@ async function handleFiles(role: AssetRole, files: FileList | null, autoRole: bo
       continue
     }
 
-    let max = 1
-    if (targetRole === 'referenceImage') max = SEEDANCE_REFERENCE_LIMITS.images
-    if (targetRole === 'referenceVideo') max = SEEDANCE_REFERENCE_LIMITS.videos
-    if (targetRole === 'referenceAudio') max = SEEDANCE_REFERENCE_LIMITS.audios
-
-    if (assetsOf(targetRole).length >= max) {
+    if (!composer.canAddAsset(targetRole)) {
       toast.show(t('toast.assetRoleMax', { role: targetRole }), 'error')
       continue
     }
@@ -64,7 +62,8 @@ async function handleFiles(role: AssetRole, files: FileList | null, autoRole: bo
     }
   }
 
-  if (fileInputs.value[role]) fileInputs.value[role]!.value = ''
+  const input = fileInputs.value[autoRole ? 'refPool' : role]
+  if (input) input.value = ''
 }
 
 function swapKeyframes() {
@@ -152,7 +151,7 @@ function onDragOver(role: AssetRole, e: DragEvent) {
 
 function onDragLeave(role: AssetRole, e: DragEvent) {
   // 仅当离开该元素本身（而非进入子元素）时清除高亮
-  if (e.currentTarget === e.target) isDragOver.value[role] = false
+  if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) isDragOver.value[role] = false
 }
 
 // 全局粘贴：页面任意处粘贴文件都能入当前模式的输入框
@@ -221,7 +220,9 @@ const previewableAssets = computed<StoredAsset[]>(() => [
 
 watch(
   previewableAssets,
-  async (list) => {
+  async (list, _, onCleanup) => {
+    let stale = false
+    onCleanup(() => { stale = true })
     // 释放不再需要的 objectURL
     const validIds = new Set(list.map((a) => a.id))
     for (const [id, url] of Object.entries(previewUrls.value)) {
@@ -234,6 +235,10 @@ watch(
     for (const a of list) {
       if (!previewUrls.value[a.id]) {
         const url = await resolveAssetUrl(a)
+        if (stale) {
+          if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
+          return
+        }
         if (url) previewUrls.value[a.id] = url
       }
     }
@@ -251,240 +256,93 @@ function openLightbox(a: StoredAsset) {
 function closeLightbox() {
   lightboxAsset.value = null
 }
+
+onBeforeUnmount(() => {
+  for (const url of Object.values(previewUrls.value)) {
+    if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+  }
+})
+
+function dropFiles(event: DragEvent) {
+  const files = event.dataTransfer?.files
+  if (!files?.length) return
+  event.preventDefault()
+  if (props.mode === 'KEYFRAME_MODE') void fillKeyframesInOrder(files)
+  else void handleFiles('referenceImage', files, true)
+}
+defineExpose({ dropFiles })
+
+const frames = [['firstFrame', 'asset.startFrame'], ['lastFrame', 'asset.endFrame']] as const
 </script>
 
 <template>
-  <div class="w-full relative">
-
-    <!-- Mode A: Reference Mode -->
-    <div v-if="props.mode === 'REF_MODE'" class="w-full">
-      <!-- 添加框：无素材时显示占位；有素材时框内直接预览文件。整框可点击/拖拽/粘贴上传 -->
-      <div
-        class="w-full border border-th-border bg-th-bg-panel/80 p-4 flex flex-col gap-3 hover:border-th-accent/50 transition-colors relative min-h-[150px] cursor-pointer outline-none"
-        :class="isDragOver['referenceImage'] ? 'border-th-accent bg-th-bg-elevated/40' : ''"
-        tabindex="0"
-        @click="fileInputs['refPool']?.click()"
-        @dragover="onDragOver('referenceImage', $event as DragEvent)"
-        @dragleave="onDragLeave('referenceImage', $event as DragEvent)"
-        @drop="onDrop('referenceImage', $event as DragEvent, true)"
-      >
-        <!-- 无素材时的占位提示（点击触发选文件） -->
-        <button
-          v-if="refAssets.length === 0"
-          class="w-full flex-1 flex flex-col items-center justify-center gap-1.5 cursor-pointer group"
-          @click.stop="fileInputs['refPool']?.click()"
-        >
-          <div class="flex gap-1 mb-2 opacity-50 group-hover:opacity-100 transition-opacity">
-            <div class="w-8 h-1 bg-th-accent"></div>
-            <div class="w-2 h-1 bg-th-accent"></div>
-          </div>
-          <div class="text-th-text-primary font-sans font-black tracking-[0.2em] uppercase text-sm">{{ t('asset.addReference') }}</div>
-          <p class="text-th-text-muted font-sans text-xs uppercase tracking-wider group-hover:text-th-accent transition-colors">{{ t('asset.importHint') }}</p>
+  <div v-if="mode === 'REF_MODE'" class="dropzone" :class="{ over: isDragOver.referenceImage }"
+    @dragover="onDragOver('referenceImage', $event)" @dragleave="onDragLeave('referenceImage', $event)"
+    @drop="onDrop('referenceImage', $event, true)">
+    <input :ref="el => fileInputs.refPool = el as HTMLInputElement | null" type="file" multiple class="hidden"
+      accept="image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,.mp3,.wav"
+      @change="handleFiles('referenceImage', ($event.target as HTMLInputElement).files, true)" />
+    <button v-if="!refAssets.length" class="upload flex flex-col items-center justify-center w-full gap-1.5 py-2"
+      :title="t('asset.importHint') + ' · ' + t('asset.paste')" @click="fileInputs.refPool?.click()">
+      <Icon name="upload" :size="27" class="text-th-accent mb-1" />
+      <span class="text-[13px]">{{ t('asset.addReference') }}</span>
+      <span class="text-xs text-th-text-muted">{{ t('asset.referenceLimits', { ...limits }) }}</span>
+    </button>
+    <div v-else class="asset-grid">
+      <div v-for="a in refAssets" :key="a.id" draggable="true" class="thumb"
+        :class="{ 'opacity-40': draggingId === a.id, 'ring-2 ring-th-accent': dropTargetId === a.id }"
+        @dragstart="onAssetDragStart(a, $event)" @dragend="onAssetDragEnd" @dragover="onAssetDragOver(a, $event)"
+        @dragleave="onAssetDragLeave(a, $event)" @drop="onAssetDrop(a, $event)">
+        <button class="absolute inset-0 grid place-items-center" :title="a.name" @click="openLightbox(a)">
+          <img v-if="a.kind === 'image'" :src="previewUrls[a.id]" :alt="a.name" draggable="false" />
+          <video v-else-if="a.kind === 'video'" :src="previewUrls[a.id]" muted playsinline draggable="false" />
+          <Icon v-else name="music" :size="23" class="text-th-accent" />
+          <Icon v-if="a.kind === 'video'" name="play" class="absolute" />
+          <span class="absolute bottom-0 inset-x-0 truncate bg-black/60 text-[11px] px-1 py-0.5">{{ a.name }}</span>
         </button>
-
-        <!-- 有素材时：框内预览网格 -->
-        <div v-else class="flex-1 flex flex-wrap gap-2 items-center">
-          <div
-            v-for="a in refAssets"
-            :key="a.id"
-            draggable="true"
-            class="relative w-24 h-24 border border-th-border bg-th-bg-base overflow-hidden group/asset cursor-grab transition"
-            :class="{
-              'opacity-40': draggingId === a.id,
-              'ring-2 ring-th-accent': dropTargetId === a.id,
-            }"
-            @dragstart="onAssetDragStart(a, $event as DragEvent)"
-            @dragend="onAssetDragEnd"
-            @dragover="onAssetDragOver(a, $event as DragEvent)"
-            @dragleave="onAssetDragLeave(a, $event as DragEvent)"
-            @drop="onAssetDrop(a, $event as DragEvent)"
-          >
-            <!-- 预览内容 -->
-            <button
-              v-if="previewUrls[a.id]"
-              class="w-full h-full flex items-center justify-center cursor-zoom-in"
-              @click.stop="openLightbox(a)"
-            >
-              <img v-if="a.kind === 'image'" :src="previewUrls[a.id]" loading="lazy" draggable="false" class="w-full h-full object-cover" :alt="a.name" />
-              <video v-else-if="a.kind === 'video'" :src="previewUrls[a.id]" draggable="false" class="w-full h-full object-cover" muted />
-              <div v-else-if="a.kind === 'audio'" class="w-full h-full flex flex-col items-center justify-center gap-1 text-th-accent">
-                <svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19V6l12-3v13M9 19c0 1.657-1.343 3-3 3s-3-1.343-3-3 1.343-3 3-3 3 1.343 3 3zm12-3c0 1.657-1.343 3-3 3s-3-1.343-3-3 1.343-3 3-3 3 1.343 3 3z" /></svg>
-                <span class="text-[9px] font-mono uppercase">AUDIO</span>
-              </div>
-            </button>
-            <div v-else class="w-full h-full flex items-center justify-center text-th-text-muted text-xs font-mono">...</div>
-
-            <!-- 类型角标 -->
-            <span class="absolute top-0 left-0 bg-th-accent/90 text-th-on-accent font-sans font-bold text-[9px] px-1 py-0.5 tracking-widest uppercase z-10">{{ a.role.replace('reference', '').toUpperCase() }}</span>
-            <!-- 删除按钮 -->
-            <button
-              class="absolute top-0 right-0 w-5 h-5 flex items-center justify-center bg-th-overlay text-th-error hover:bg-th-error hover:text-th-on-accent transition-colors z-20"
-              @click.stop="composer.removeAsset(a.id)"
-              :title="t('title.removeAsset')"
-            >✕</button>
-            <!-- 文件名 -->
-            <span class="absolute bottom-0 left-0 right-0 bg-th-overlay text-th-text-secondary text-[9px] font-mono px-1 py-0.5 truncate z-10" :title="a.name">{{ a.name }}</span>
-          </div>
-
-          <!-- 继续添加按钮（未达上限时） -->
-          <button
-            class="w-24 h-24 border border-dashed border-th-text-muted hover:border-th-accent/50 hover:bg-th-bg-elevated/40 transition-colors flex flex-col items-center justify-center gap-1 text-th-text-muted hover:text-th-accent cursor-pointer"
-            @click.stop="fileInputs['refPool']?.click()"
-          >
-            <span class="text-2xl font-light leading-none">+</span>
-            <span class="text-[9px] font-sans tracking-widest uppercase">{{ t('asset.add') }}</span>
-          </button>
-        </div>
-
-        <input
-          :ref="(el) => (fileInputs['refPool'] = el as HTMLInputElement | null)"
-          type="file"
-          accept="image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,.mp3,.wav"
-          multiple
-          class="hidden"
-          @change="handleFiles('referenceImage', ($event.target as HTMLInputElement).files, true)"
-        />
+        <button class="remove" :title="t('common.remove')" @click="composer.removeAsset(a.id)"><Icon name="close" :size="14" /></button>
       </div>
+      <button class="thumb flex items-center justify-center text-th-accent" :title="t('asset.add')" @click="fileInputs.refPool?.click()"><Icon name="plus" /></button>
     </div>
-
-    <!-- Mode B: Keyframe Mode（左右分栏，中间切换按钮） -->
-    <div v-if="props.mode === 'KEYFRAME_MODE'" class="w-full flex items-stretch gap-6 relative">
-
-      <!-- Start Frame Slot -->
-      <div
-        class="flex-1 border border-th-border bg-th-bg-panel/80 relative flex flex-col hover:border-th-accent/50 cursor-pointer group transition-colors overflow-hidden h-[150px] outline-none"
-        :class="isDragOver['firstFrame'] ? 'border-th-accent bg-th-bg-elevated/40' : ''"
-        tabindex="0"
-        @click="fileInputs['firstFrame']?.click()"
-        @dragover="onDragOver('firstFrame', $event as DragEvent)"
-        @dragleave="onDragLeave('firstFrame', $event as DragEvent)"
-        @drop="onDrop('firstFrame', $event as DragEvent)"
-      >
-        <div class="absolute top-0 left-0 bg-th-accent text-th-on-accent font-sans font-bold text-[10px] px-2 py-0.5 z-20 tracking-widest">{{ t('asset.startFrame') }}</div>
-
-        <!-- 预览/占位 -->
-        <div class="flex-1 flex items-center justify-center p-2">
-          <div v-if="assetsOf('firstFrame')[0] && previewUrls[assetsOf('firstFrame')[0].id]" class="relative max-h-[120px] max-w-full">
-            <img
-              loading="lazy"
-              :src="previewUrls[assetsOf('firstFrame')[0].id]"
-              class="max-h-[120px] max-w-full object-contain cursor-zoom-in"
-              :alt="assetsOf('firstFrame')[0].name"
-              @click.stop="openLightbox(assetsOf('firstFrame')[0])"
-            />
-            <!-- 删除按钮（右上角） -->
-            <button
-              class="absolute -top-1 -right-1 w-5 h-5 flex items-center justify-center bg-th-overlay text-th-error hover:bg-th-error hover:text-th-on-accent transition-colors z-20 rounded-sm"
-              @click.stop="composer.removeAsset(assetsOf('firstFrame')[0].id)"
-              :title="t('title.removeAsset')"
-            >✕</button>
-            <!-- 文件名横幅（与参考图模式一致） -->
-            <span class="absolute bottom-0 left-0 right-0 bg-th-overlay text-th-text-secondary text-[9px] font-mono px-1 py-0.5 truncate z-10" :title="assetsOf('firstFrame')[0].name">{{ assetsOf('firstFrame')[0].name }}</span>
-          </div>
-          <div v-else-if="assetsOf('firstFrame')[0]" class="text-th-text-muted text-xs font-mono">{{ t('placeholder.loading') }}</div>
-          <div v-else class="flex flex-col items-center gap-1 text-th-text-muted group-hover:text-th-accent transition-colors">
-            <span class="text-2xl font-light leading-none">+</span>
-            <span class="text-[10px] font-sans uppercase tracking-widest">{{ t('asset.startImage') }}</span>
-          </div>
-        </div>
-
-        <input
-          :ref="(el) => (fileInputs['firstFrame'] = el as HTMLInputElement | null)"
-          type="file"
-          accept="image/*"
-          class="hidden"
-          @change="handleFiles('firstFrame', ($event.target as HTMLInputElement).files)"
-        />
-      </div>
-
-      <!-- 中间切换按钮：平时透明无外圈，hover 后出现圆形不透明底 -->
-      <button
-        class="self-center z-20 w-9 h-9 flex-shrink-0 flex items-center justify-center rounded-full border border-transparent bg-transparent text-th-text-muted hover:text-th-accent hover:bg-th-bg-elevated hover:border-th-accent hover:shadow-lg hover:scale-110 transition duration-200"
-        @click="swapKeyframes"
-        title="Swap Frames"
-      >
-        <span class="font-sans font-bold text-xs">⇄</span>
-      </button>
-
-      <!-- End Frame Slot -->
-      <div
-        class="flex-1 border border-th-border bg-th-bg-panel/80 relative flex flex-col hover:border-th-accent/50 cursor-pointer group transition-colors overflow-hidden h-[150px] outline-none"
-        :class="isDragOver['lastFrame'] ? 'border-th-accent bg-th-bg-elevated/40' : ''"
-        tabindex="0"
-        @click="fileInputs['lastFrame']?.click()"
-        @dragover="onDragOver('lastFrame', $event as DragEvent)"
-        @dragleave="onDragLeave('lastFrame', $event as DragEvent)"
-        @drop="onDrop('lastFrame', $event as DragEvent)"
-      >
-        <div class="absolute top-0 right-0 bg-th-text-muted text-th-text-primary font-sans font-bold text-[10px] px-2 py-0.5 z-20 tracking-widest">{{ t('asset.endFrame') }}</div>
-
-        <div class="flex-1 flex items-center justify-center p-2">
-          <div v-if="assetsOf('lastFrame')[0] && previewUrls[assetsOf('lastFrame')[0].id]" class="relative max-h-[120px] max-w-full">
-            <img
-              loading="lazy"
-              :src="previewUrls[assetsOf('lastFrame')[0].id]"
-              class="max-h-[120px] max-w-full object-contain cursor-zoom-in"
-              :alt="assetsOf('lastFrame')[0].name"
-              @click.stop="openLightbox(assetsOf('lastFrame')[0])"
-            />
-            <!-- 删除按钮（左上角，避开右上角 END_FRAME 角标） -->
-            <button
-              class="absolute -top-1 -left-1 w-5 h-5 flex items-center justify-center bg-th-overlay text-th-error hover:bg-th-error hover:text-th-on-accent transition-colors z-20 rounded-sm"
-              @click.stop="composer.removeAsset(assetsOf('lastFrame')[0].id)"
-              :title="t('title.removeAsset')"
-            >✕</button>
-            <!-- 文件名横幅（与参考图模式一致） -->
-            <span class="absolute bottom-0 left-0 right-0 bg-th-overlay text-th-text-secondary text-[9px] font-mono px-1 py-0.5 truncate z-10" :title="assetsOf('lastFrame')[0].name">{{ assetsOf('lastFrame')[0].name }}</span>
-          </div>
-          <div v-else-if="assetsOf('lastFrame')[0]" class="text-th-text-muted text-xs font-mono">{{ t('placeholder.loading') }}</div>
-          <div v-else class="flex flex-col items-center gap-1 text-th-text-muted group-hover:text-th-text-primary transition-colors">
-            <span class="text-2xl font-light leading-none">+</span>
-            <span class="text-[10px] font-sans uppercase tracking-widest">{{ t('asset.endImage') }}</span>
-          </div>
-        </div>
-
-        <input
-          :ref="(el) => (fileInputs['lastFrame'] = el as HTMLInputElement | null)"
-          type="file"
-          accept="image/*"
-          class="hidden"
-          @change="handleFiles('lastFrame', ($event.target as HTMLInputElement).files)"
-        />
-      </div>
-    </div>
-
-    <!-- 放大预览 Lightbox（图片/视频/音频） -->
-    <Teleport to="body">
-      <Transition name="modal-pop">
-      <div v-if="lightboxAsset" class="fixed inset-0 z-50 flex items-center justify-center p-8" @click="closeLightbox">
-        <div class="absolute inset-0 backdrop-blur-sm" :style="{ backgroundColor: 'var(--th-overlay)' }"></div>
-        <div class="relative z-10 max-w-[90vw] max-h-[90vh] flex flex-col items-center gap-3" @click.stop>
-          <div class="flex items-center justify-between w-full gap-4">
-            <span class="font-mono text-xs text-th-accent tracking-widest uppercase truncate">{{ lightboxAsset.role }} · {{ lightboxAsset.name }}</span>
-            <button class="font-mono text-th-text-secondary hover:text-th-text-primary text-lg px-2" @click="closeLightbox">[✕]</button>
-          </div>
-          <img
-            v-if="lightboxAsset.kind === 'image'"
-            :src="lightboxUrl"
-            class="max-w-[90vw] max-h-[78vh] object-contain"
-            :style="{ boxShadow: 'var(--th-shadow-elevated)' }"
-            :alt="lightboxAsset.name"
-          />
-          <video
-            v-else-if="lightboxAsset.kind === 'video'"
-            :src="lightboxUrl"
-            controls
-            autoplay
-            class="max-w-[90vw] max-h-[78vh]"
-            :style="{ boxShadow: 'var(--th-shadow-elevated)' }"
-          />
-          <div v-else-if="lightboxAsset.kind === 'audio'" class="w-[480px] max-w-[90vw] bg-th-bg-panel/80 border border-th-border p-8 flex flex-col items-center gap-4">
-            <svg class="w-16 h-16 text-th-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19V6l12-3v13M9 19c0 1.657-1.343 3-3 3s-3-1.343-3-3 1.343-3 3-3 3 1.343 3 3zm12-3c0 1.657-1.343 3-3 3s-3-1.343-3-3 1.343-3 3-3 3 1.343 3 3z" /></svg>
-            <audio :src="lightboxUrl" controls autoplay class="w-full" />
-          </div>
-        </div>
-      </div>
-      </Transition>
-    </Teleport>
   </div>
+  <div v-else class="flex items-center gap-2">
+    <template v-for="([role, label], index) in frames" :key="role">
+      <button v-if="index" class="icon-btn" :title="t('asset.swap')" @click="swapKeyframes"><Icon name="swap" /></button>
+      <div class="dropzone relative flex-1" :class="{ over: isDragOver[role] }"
+        @dragover="onDragOver(role, $event)" @dragleave="onDragLeave(role, $event)" @drop="onDrop(role, $event)">
+        <input :ref="el => fileInputs[role] = el as HTMLInputElement | null" type="file" class="hidden" accept="image/*"
+          @change="handleFiles(role, ($event.target as HTMLInputElement).files)" />
+        <button v-if="!assetsOf(role).length" class="absolute inset-0 flex flex-col justify-center items-center gap-2 text-[13px]"
+          @click="fileInputs[role]?.click()"><Icon name="plus" class="text-th-accent" />{{ t(label) }}</button>
+        <div v-for="a in assetsOf(role)" :key="a.id" class="absolute inset-0 thumb">
+          <button class="absolute inset-0" @click="openLightbox(a)">
+            <img :src="previewUrls[a.id]" :alt="a.name" />
+            <span class="absolute bottom-1 left-1 text-xs px-2 py-1 rounded bg-black/60">{{ t(label) }}</span>
+          </button>
+          <button class="remove" :title="t('common.remove')" @click="composer.removeAsset(a.id)"><Icon name="close" :size="14" /></button>
+        </div>
+      </div>
+    </template>
+  </div>
+  <Modal :show="!!lightboxAsset" :title="lightboxAsset?.name" width="900px" @close="closeLightbox">
+    <img v-if="lightboxAsset?.kind === 'image'" :src="lightboxUrl" :alt="lightboxAsset.name" class="max-h-[72dvh] mx-auto" />
+    <video v-else-if="lightboxAsset?.kind === 'video'" :src="lightboxUrl" class="w-full max-h-[72dvh]" controls autoplay playsinline />
+    <audio v-else-if="lightboxAsset" :src="lightboxUrl" class="w-full" controls autoplay />
+  </Modal>
 </template>
+
+<style scoped>
+.dropzone { border: 1px dashed #514d45; border-radius: 12px; background: #1e1d1c; transition: border-color .2s, background-color .2s; }
+.dropzone.relative, .upload { min-height: var(--upload-height, 112px); }
+.dropzone:hover, .dropzone.over { border-color: var(--gold-border); background: var(--gold-tint); }
+.asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; padding: 9px; max-height: 35dvh; overflow-y: auto; }
+.thumb { border-radius: 9px; background: #29292b; overflow: hidden; }
+.asset-grid .thumb { position: relative; aspect-ratio: 1; }
+.thumb img, .thumb video { position: absolute; inset: 0; height: 100%; width: 100%; object-fit: cover; }
+.remove { position: absolute; top: 4px; right: 4px; background: #000a; padding: 5px; border-radius: 50%; }
+.remove:hover { background: #912f2f; }
+@media (min-width: 961px) and (max-height: 800px) {
+  .upload { display: grid; grid-template-columns: auto auto; gap: 2px 14px; min-height: 62px; text-align: left; }
+  .upload svg { grid-row: span 2; margin: 0; }
+}
+</style>

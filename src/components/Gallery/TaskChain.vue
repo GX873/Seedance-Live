@@ -2,59 +2,41 @@
 import { ref, watch } from 'vue'
 import type { VideoTask } from '@/types'
 import { useTasksStore } from '@/stores/tasks'
+import { useI18nStore } from '@/stores/i18n'
 import { MODEL_META } from '@/config/models'
+import Icon from '@/components/common/Icon.vue'
 
-const props = defineProps<{
-  chain: VideoTask[]
-  activeId: string
-}>()
+const props = defineProps<{ chain: VideoTask[]; activeId: string }>()
 const emit = defineEmits<{ select: [id: string] }>()
-
 const tasks = useTasksStore()
+const { t } = useI18nStore()
 const covers = ref<Record<string, string | null>>({})
 
-async function loadCovers() {
-  const next: Record<string, string | null> = {}
-  for (const t of props.chain) {
-    next[t.id] = await tasks.resolveCoverUrl(t)
-  }
-  covers.value = next
-}
-watch(() => props.chain, loadCovers, { immediate: true })
-
-function modelLabel(t: VideoTask): string {
-  return MODEL_META[t.params.model]?.label ?? t.params.model
-}
-
-function statusDotClass(t: VideoTask): string {
-  switch (t.status) {
-    case 'running': return 'bg-th-accent shadow-[0_0_5px_rgba(var(--th-accent-rgb),0.9)]'
-    case 'succeeded': return 'bg-th-success shadow-[0_0_5px_rgba(var(--th-success-rgb),0.9)]'
-    case 'failed': case 'cancelled': case 'expired': return 'bg-th-error shadow-[0_0_5px_rgba(var(--th-error-rgb),0.9)]'
-    default: return 'bg-th-text-muted'
-  }
-}
+watch(() => props.chain.map(task => task.coverImageId), async (_, __, onCleanup) => {
+  if (props.chain.length < 2) return
+  let stale = false
+  onCleanup(() => { stale = true })
+  const entries = await Promise.all(props.chain.map(async task => [task.id, await tasks.resolveCoverUrl(task)] as const))
+  if (!stale) covers.value = Object.fromEntries(entries)
+}, { immediate: true })
 </script>
 
 <template>
-  <div v-if="chain.length > 1" class="border border-th-border bg-th-bg-panel/50 p-3 clip-chamfer">
-    <div class="mb-2 text-[10px] font-mono font-bold text-th-accent uppercase">SYS_CHAIN_LINK // {{ chain.length }} SEGMENTS</div>
-    <div class="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-hide">
-      <template v-for="(t, i) in chain" :key="t.id">
-        <button
-          class="flex shrink-0 flex-col items-center gap-1 clip-chamfer p-1.5 transition"
-          :class="t.id === activeId ? 'border border-th-accent bg-th-accent/10 shadow-[0_0_8px_rgba(var(--th-accent-rgb),0.3)]' : 'border border-th-border bg-th-bg-base hover:border-th-accent/50'"
-          @click="emit('select', t.id)"
-        >
-          <div class="relative h-12 w-20 overflow-hidden bg-th-bg-base border border-th-border">
-            <img v-if="covers[t.id]" :src="covers[t.id]!" loading="lazy" class="h-full w-full object-cover opacity-80" />
-            <span v-else class="flex h-full items-center justify-center text-[10px] font-mono text-th-text-muted">N/A</span>
-            <span class="absolute right-0.5 top-0.5 h-1.5 w-1.5 rotate-45" :class="statusDotClass(t)" />
-          </div>
-          <span class="text-[9px] font-mono" :class="t.id === activeId ? 'text-th-accent' : 'text-th-text-muted'">{{ modelLabel(t) }}</span>
-        </button>
-        <span v-if="i < chain.length - 1" class="shrink-0 text-th-accent font-mono text-xs animate-pulse">>></span>
-      </template>
+  <div v-if="chain.length > 1">
+    <h3 class="field-label">{{ t('gallery.chain') }} · {{ chain.length }}</h3>
+    <div class="flex gap-2 overflow-x-auto pb-2">
+      <button v-for="(segment, index) in chain" :key="segment.id" :aria-pressed="segment.id === activeId"
+        class="flex items-center shrink-0 gap-3 p-2 pr-4 rounded-xl border border-th-border aria-pressed:border-th-accent aria-pressed:bg-th-bg-elevated"
+        @click="emit('select', segment.id)">
+        <span class="grid place-items-center rounded-lg bg-th-bg-base w-20 h-12 overflow-hidden">
+          <img v-if="covers[segment.id]" :src="covers[segment.id]!" class="w-full h-full object-cover" alt="" />
+          <Icon v-else name="film" class="text-th-text-muted" />
+        </span>
+        <span class="text-xs text-left text-th-text-secondary">
+          {{ index + 1 }} · {{ MODEL_META[segment.params.model]?.label ?? segment.params.model }}
+          <span class="block mt-1 text-th-accent">{{ t('status.' + segment.status) }}</span>
+        </span>
+      </button>
     </div>
   </div>
 </template>

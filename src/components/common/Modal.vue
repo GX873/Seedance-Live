@@ -1,33 +1,35 @@
 <script setup lang="ts">
-defineProps<{
-  show: boolean
-  title?: string
-  width?: string
-}>()
+import { ref, watch } from 'vue'
+import { useI18nStore } from '@/stores/i18n'
+import Icon from './Icon.vue'
+import Toast from './Toast.vue'
+
+const props = defineProps<{ show: boolean; title?: string; width?: string }>()
 const emit = defineEmits<{ close: [] }>()
+const { t } = useI18nStore()
+const dialog = ref<HTMLDialogElement>()
+watch(dialog, el => el?.showModal(), { flush: 'post' })
 </script>
 
 <template>
   <Teleport to="body">
-    <Transition name="modal-pop">
-    <div v-if="show" class="fixed inset-0 z-40 flex items-center justify-center p-4">
-      <div class="absolute inset-0 backdrop-blur-sm" :style="{ backgroundColor: 'var(--th-overlay)' }" @click="emit('close')" />
-      <div
-        class="relative z-10 max-h-[90vh] w-full overflow-auto backdrop-blur-md border border-th-accent/20 clip-chamfer-lg"
-        :style="{ backgroundColor: 'var(--th-bg-panel)', maxWidth: width || '640px', boxShadow: 'var(--th-shadow-panel)' }"
-      >
-        <div v-if="title" class="flex items-center justify-between border-b border-th-accent/20" :style="{ backgroundColor: 'var(--th-bg-base)' }">
-          <div class="flex items-center gap-2 px-5 py-3">
-            <span class="w-1.5 h-4 bg-th-accent clip-chamfer"></span>
-            <h2 class="text-base font-sans italic font-bold text-th-text-primary uppercase tracking-widest">{{ title }}</h2>
-          </div>
-          <button class="font-mono text-th-text-muted hover:text-th-accent hover:scale-110 transition px-2" @click="emit('close')">[✕]</button>
+    <dialog v-if="props.show" ref="dialog" :aria-label="title" :style="{ width: width || '560px' }"
+      class="panel max-w-[94vw] max-h-[90dvh] text-th-text-primary m-auto"
+      @cancel.prevent="emit('close')" @click.self="emit('close')">
+      <div class="flex flex-col max-h-[89dvh]">
+        <div class="flex justify-between items-center gap-3 border-b border-th-border pl-5 pr-3 py-3">
+          <h2 class="text-base font-semibold truncate">{{ title }}</h2>
+          <button class="icon-btn" :title="t('common.close')" @click="emit('close')"><Icon name="close" :size="20" /></button>
         </div>
-        <div class="p-5">
-          <slot />
-        </div>
+        <div class="overflow-y-auto p-4 sm:p-6"><slot /></div>
       </div>
-    </div>
-    </Transition>
+      <Toast />
+    </dialog>
   </Teleport>
 </template>
+
+<style scoped>
+dialog::backdrop { background: var(--th-overlay); backdrop-filter: blur(7px); }
+dialog[open] { animation: reveal .2s ease-out; }
+:global(html:has(dialog[open])) { overflow: hidden; }
+</style>

@@ -2,6 +2,8 @@
 
 // 模型标识
 export type SeedanceModel =
+  | 'doubao-seedance-2-5-260628'
+  | 'doubao-seedance-2-5-flash-261115'
   | 'doubao-seedance-2.0'
   | 'doubao-seedance-2.0-fast'
   | 'doubao-seedance-2.0-face'
@@ -36,7 +38,8 @@ export interface StoredAsset {
 export interface VideoParams {
   model: SeedanceModel
   ratio: VideoRatio
-  duration: number        // 4–15
+  duration: number        // 2.0: 4–15；2.5: 4–30 或 -1（自动）
+  referenceTaskType?: 'auto' | 'edit' | 'extend'
   resolution: VideoResolution
   seed?: number
   generateAudio: boolean
@@ -56,6 +59,7 @@ export interface VideoTask {
   // provider
   providerId: string              // profile id
   providerKind: 'seedance' | 'custom'
+  modelId?: string                // 官方请求的实际模型/接入点，重试时不跟随配置变化
   // 远程任务
   remoteTaskId?: string
   remoteStatus?: string

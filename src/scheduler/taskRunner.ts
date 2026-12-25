@@ -82,7 +82,7 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
 
     log.info('submit', tr('log.submitStarted', { kind: profile.kind }), {
       profile: profile.name,
-      model: profile.model || initialTask.params.model,
+      model: initialTask.modelId || profile.model || initialTask.params.model,
       prompt: initialTask.prompt.slice(0, 60),
     }, taskId)
 

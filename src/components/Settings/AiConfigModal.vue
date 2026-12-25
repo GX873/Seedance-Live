@@ -115,44 +115,43 @@ function apply() {
 </script>
 
 <template>
-  <Modal :show="props.show" title="✨ AI_PARSE_MODULE //" width="680px" @close="emit('close')">
-    <div class="space-y-4">
-      <p class="font-mono text-[10px] text-th-text-muted leading-relaxed border-l-2 border-th-accent pl-2">
-        // {{ t('notice.aiPasteHint') }}
+  <Modal :show="props.show" :title="t('form.aiParseDocs')" width="680px" @close="emit('close')">
+    <div class="space-y-4 settings-form">
+      <p class="text-[13px] text-th-text-muted leading-relaxed border-l-2 border-th-accent pl-2">
+        {{ t('notice.aiPasteHint') }}
       </p>
 
-      <div class="flex gap-1 border border-th-border bg-th-bg-panel p-1 w-fit">
+      <div class="segments">
         <button v-for="tab in [{k:'text',key:'ai.tabText'},{k:'image',key:'ai.tabImage'},{k:'url',key:'ai.tabUrl'}]" :key="tab.k"
-          class="px-4 py-1.5 font-mono text-[10px] transition"
-          :class="mode === tab.k ? 'bg-th-accent text-th-on-accent font-bold' : 'text-th-text-muted hover:text-th-text-primary'"
-          @click="mode = tab.k as typeof mode">> {{ t(tab.key) }}</button>
+           :aria-pressed="mode === tab.k"
+          @click="mode = tab.k as typeof mode">{{ t(tab.key) }}</button>
       </div>
 
-      <textarea v-if="mode === 'text'" v-model="docText" rows="6" :placeholder="t('ai.placeholderPaste')" class="w-full bg-th-bg-panel border border-th-border text-th-text-primary font-mono text-xs p-3 focus:border-th-accent outline-none" />
+      <textarea v-if="mode === 'text'" v-model="docText" rows="6" :placeholder="t('ai.placeholderPaste')" />
 
-      <div v-else-if="mode === 'image'" class="space-y-3 p-4 border border-dashed border-th-border bg-th-bg-panel/50">
-        <input type="file" accept="image/*" multiple class="text-[10px] font-mono text-th-text-muted file:bg-th-bg-panel file:border file:border-th-border file:text-th-accent file:px-3 file:py-1 hover:file:bg-th-bg-elevated transition-colors" @change="onPickImages" />
+      <div v-else-if="mode === 'image'" class="space-y-3 p-4 border border-dashed border-th-border rounded-lg">
+        <input type="file" accept="image/*" multiple @change="onPickImages" />
         <div class="flex flex-wrap gap-2">
           <div v-for="(img, i) in images" :key="i" class="relative group">
             <img :src="img" class="h-24 w-auto object-cover border border-th-border group-hover:border-th-accent transition-colors" />
-            <button class="absolute -right-1 -top-1 bg-th-error/85 text-th-error border border-th-error/50 hover:bg-th-error hover:text-th-on-accent px-1 text-[10px] font-mono transition-colors" @click="removeImage(i)">✕</button>
+            <button class="icon-btn absolute -right-2 -top-2 bg-th-bg-elevated rounded-full" :aria-label="t('common.remove')" @click="removeImage(i)">×</button>
           </div>
         </div>
       </div>
 
       <div v-else>
-        <input v-model="docUrl" placeholder="https://docs.example.com/api/..." class="w-full bg-th-bg-panel border border-th-border text-th-text-primary font-mono text-xs px-3 py-2 focus:border-th-accent outline-none" />
-        <p class="mt-1 font-mono text-[10px] text-th-text-muted">// {{ t('notice.aiUrlProxyHint') }}</p>
+        <input v-model="docUrl" placeholder="https://docs.example.com/api/..." />
+        <p class="mt-1 text-[13px] text-th-text-muted">{{ t('notice.aiUrlProxyHint') }}</p>
       </div>
 
-      <button class="relative bg-th-accent text-th-on-accent hover:bg-th-accent-dim font-sans italic font-bold text-sm tracking-widest pl-10 pr-8 py-3 transition flex items-center group disabled:opacity-50 disabled:grayscale disabled:hover:bg-th-accent" :disabled="loading" @click="parse">
-        <span class="absolute left-4 top-1/2 -translate-y-1/2 w-1 h-4 bg-th-on-accent group-hover:h-2 transition-[height] duration-300"></span>
+      <button class="primary" :disabled="loading" @click="parse">
+
         {{ loading ? t('ai.processing') : t('ai.initiateParse') }}
       </button>
 
-      <div v-if="parsed" class="border border-th-accent/30 bg-th-bg-base p-4 mt-4">
-        <div class="font-mono text-[10px] font-bold text-th-accent border-b border-th-border pb-1 mb-3">{{ t('ai.resultPreview') }} //</div>
-        <div class="space-y-1.5 font-mono text-[10px] text-th-text-secondary">
+      <div v-if="parsed" class="border rounded-xl border-th-border bg-th-bg-base p-4 mt-4">
+        <div class="text-[13px] font-bold text-th-accent border-b border-th-border pb-1 mb-3">{{ t('ai.resultPreview') }}</div>
+        <div class="space-y-1.5 text-[13px] text-th-text-secondary">
           <div><span class="text-th-text-muted">{{ t('ai.fieldModel') }}:</span> <span class="text-th-text-primary">{{ parsed.model || 'N/A' }}</span></div>
           <div><span class="text-th-text-muted">{{ t('form.submitUrl') }}:</span> <span class="text-th-text-primary">{{ parsed.submit?.url || 'N/A' }}</span></div>
           <div class="pt-1"><span class="text-th-text-muted block mb-1">{{ t('ai.fieldSubmitBody') }}:</span><pre class="max-h-32 overflow-auto bg-th-bg-panel border border-th-border p-2 text-th-accent">{{ parsed.submit?.body }}</pre></div>
@@ -164,7 +163,7 @@ function apply() {
           <div><span class="text-th-text-muted">{{ t('form.videoUrlPath') }}:</span> <span class="text-th-text-primary">{{ parsed.response?.videoUrlPath || 'N/A' }}</span></div>
           <div v-if="parsed.notes" class="text-th-accent mt-2 border-l-2 border-th-accent pl-2">{{ t('ai.fieldNote') }}: {{ parsed.notes }}</div>
         </div>
-        <button class="mt-4 border border-th-accent/50 bg-th-accent/10 text-th-accent px-4 py-2 font-mono text-xs hover:bg-th-accent hover:text-th-on-accent transition-colors" @click="apply">> {{ t('ai.applyToProfile') }}</button>
+        <button class="primary mt-4" @click="apply">{{ t('ai.applyToProfile') }}</button>
       </div>
     </div>
   </Modal>

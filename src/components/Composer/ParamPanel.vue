@@ -1,23 +1,24 @@
 <script setup lang="ts">
+import Icon from '@/components/common/Icon.vue'
 import { computed } from 'vue'
 import { useComposerStore } from '@/stores/composer'
 import { useSettingsStore } from '@/stores/settings'
 import { useI18nStore } from '@/stores/i18n'
-import { resolutionsForModel, ratiosForModel } from '@/config/models'
-import { DURATION_MIN, DURATION_MAX } from '@/config/options'
-import type { VideoRatio, VideoResolution } from '@/types'
+import { needsAdaptiveRatio, ratiosForModel } from '@/config/models'
+import { DURATION_MIN } from '@/config/options'
 
 const composer = useComposerStore()
 const settings = useSettingsStore()
 const { t } = useI18nStore()
 
-const isCustom = computed(() => settings.activeProfile?.kind === 'custom')
-
-const ALL_RATIOS: VideoRatio[] = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive']
-const ALL_RESOLUTIONS: VideoResolution[] = ['480p', '720p', '1080p', '4K']
-
-const resolutions = computed(() => (isCustom.value ? ALL_RESOLUTIONS : resolutionsForModel(composer.params.model)))
-const ratios = computed(() => (isCustom.value ? ALL_RATIOS : ratiosForModel(composer.params.model)))
+const params = computed(() => composer.renderParams)
+const is25 = computed(() => composer.modelMeta.family === '2.5')
+const showVideoTask = computed(() => is25.value && settings.activeProfile.kind === 'seedance' &&
+  composer.assets.some(asset => asset.role === 'referenceVideo'))
+const videoTasks = ['auto', 'edit', 'extend'] as const
+const resolutions = computed(() => composer.modelMeta.resolutions)
+const ratios = computed(() => needsAdaptiveRatio(params.value, composer.assets)
+  ? ['adaptive'] as const : ratiosForModel(params.value.model))
 
 function randomizeSeed() {
   composer.patchParams({ seed: Math.floor(Math.random() * 1_000_000) })
@@ -30,143 +31,103 @@ function stepSeed(delta: number) {
   const next = Math.max(0, cur + delta)
   composer.patchParams({ seed: next })
 }
+
+const flags = [
+  ['generateAudio', 'param.audioGen'], ['returnLastFrame', 'param.lastFrame'], ['watermark', 'param.watermark'],
+] as const
+const enabledFlags = computed(() => flags.filter(([key]) => params.value[key]).map(([,key]) => t(key)))
+const sizes: Record<string, [number, number]> = {
+  '16:9': [22, 13], '9:16': [11, 18], '1:1': [16, 16], '4:3': [19, 14], '3:4': [13, 17], '21:9': [23, 10],
+}
+const durationPercent = computed(() => (params.value.duration - DURATION_MIN) / (composer.modelMeta.maxDuration - DURATION_MIN) * 100)
 </script>
 
 <template>
-  <div class="flex flex-col gap-6 w-full">
-
-    <!-- Row 1: Core Parameters Inline -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 w-full">
-
-      <!-- Video Ratio -->
-      <div class="flex flex-col">
-        <div class="text-[10px] font-sans font-bold tracking-widest text-th-text-muted mb-2 uppercase">{{ t('param.aspectRatio') }}</div>
-        <div class="flex flex-wrap gap-1">
-          <button
-            v-for="r in ratios"
-            :key="r"
-            class="font-mono text-xs px-3 py-1 transition-colors border border-transparent"
-            :class="composer.params.ratio === r ? 'bg-th-accent text-th-on-accent font-bold' : 'bg-th-bg-elevated text-th-text-secondary hover:text-th-text-primary hover:border-th-accent/50'"
-            @click="composer.patchParams({ ratio: r })"
-          >
-            {{ r }}
-          </button>
-        </div>
-      </div>
-
-      <!-- Video Resolution -->
-      <div class="flex flex-col">
-        <div class="text-[10px] font-sans font-bold tracking-widest text-th-text-muted mb-2 uppercase">{{ t('param.resolution') }}</div>
-        <div class="flex flex-wrap gap-1">
-          <button
-            v-for="r in resolutions"
-            :key="r"
-            class="font-mono text-xs px-3 py-1 transition-colors border border-transparent"
-            :class="composer.params.resolution === r ? 'bg-th-accent text-th-on-accent font-bold' : 'bg-th-bg-elevated text-th-text-secondary hover:text-th-text-primary hover:border-th-accent/50'"
-            @click="composer.patchParams({ resolution: r })"
-          >
-            {{ r }}
-          </button>
-        </div>
-      </div>
-
+  <div v-if="showVideoTask">
+    <div class="field-label">{{ t('param.videoTask') }}</div>
+    <div class="segments">
+      <button v-for="kind in videoTasks" :key="kind" :aria-pressed="(params.referenceTaskType ?? 'auto') === kind"
+        @click="composer.patchParams({ referenceTaskType: kind })">{{ t('param.' + kind) }}</button>
     </div>
-
-    <!-- Duration Slider -->
-    <div class="w-full">
-      <div class="flex justify-between items-end mb-2">
-        <span class="text-[10px] font-sans font-bold tracking-widest text-th-text-muted uppercase">{{ t('param.duration') }}</span>
-        <span class="text-xs font-mono text-th-accent font-bold">{{ composer.params.duration }}s</span>
-      </div>
-      <input
-        type="range"
-        :min="DURATION_MIN"
-        :max="DURATION_MAX"
-        :value="composer.params.duration"
-        class="w-full accent-th-accent h-1 bg-th-border appearance-none outline-none cursor-pointer"
-        @input="composer.patchParams({ duration: Number(($event.target as HTMLInputElement).value) })"
-      />
-    </div>
-
-    <!-- Row 2: Switches and Seed -->
-    <div class="flex flex-col gap-4 w-full border-t border-th-border pt-6">
-
-      <!-- Switches: 三个开关同一行 -->
-      <div class="grid grid-cols-3 gap-4 w-full">
-
-        <!-- Audio Gen -->
-        <button
-          class="flex flex-col items-start gap-2 group"
-          @click="composer.patchParams({ generateAudio: !composer.params.generateAudio })"
-        >
-          <div class="w-full h-1 bg-th-border relative overflow-hidden">
-            <div class="absolute top-0 left-0 h-full bg-th-accent transition-[width] duration-300" :class="composer.params.generateAudio ? 'w-full' : 'w-0'"></div>
-          </div>
-          <span class="font-sans font-bold text-xs tracking-wider uppercase transition-colors" :class="composer.params.generateAudio ? 'text-th-accent' : 'text-th-text-muted group-hover:text-th-text-primary'">{{ t('param.audioGen') }}</span>
-        </button>
-
-        <!-- Return Last Frame -->
-        <button
-          class="flex flex-col items-start gap-2 group"
-          @click="composer.patchParams({ returnLastFrame: !composer.params.returnLastFrame })"
-        >
-          <div class="w-full h-1 bg-th-border relative overflow-hidden">
-            <div class="absolute top-0 left-0 h-full bg-th-accent transition-[width] duration-300" :class="composer.params.returnLastFrame ? 'w-full' : 'w-0'"></div>
-          </div>
-          <span class="font-sans font-bold text-xs tracking-wider uppercase transition-colors" :class="composer.params.returnLastFrame ? 'text-th-accent' : 'text-th-text-muted group-hover:text-th-text-primary'">{{ t('param.lastFrame') }}</span>
-        </button>
-
-        <!-- Watermark -->
-        <button
-          class="flex flex-col items-start gap-2 group"
-          @click="composer.patchParams({ watermark: !composer.params.watermark })"
-        >
-          <div class="w-full h-1 bg-th-border relative overflow-hidden">
-            <div class="absolute top-0 left-0 h-full bg-th-accent transition-[width] duration-300" :class="composer.params.watermark ? 'w-full' : 'w-0'"></div>
-          </div>
-          <span class="font-sans font-bold text-xs tracking-wider uppercase transition-colors" :class="composer.params.watermark ? 'text-th-accent' : 'text-th-text-muted group-hover:text-th-text-primary'">{{ t('param.watermark') }}</span>
-        </button>
-      </div>
-
-      <!-- Seed Input: 单独占据一行 -->
-      <div class="flex flex-col gap-2 w-full">
-        <div class="w-full h-1 bg-th-border relative overflow-hidden">
-          <div class="absolute top-0 left-0 h-full bg-th-accent transition-[width] duration-300" :class="composer.params.seed != null ? 'w-full' : 'w-0'"></div>
-        </div>
-        <div class="flex items-center w-full gap-1 border-b border-th-border focus-within:border-th-accent transition-colors">
-          <input
-            type="number"
-            :value="composer.params.seed ?? ''"
-            :placeholder="t('param.seedPlaceholder')" :aria-label="t('param.seedPlaceholder')"
-            class="no-spin flex-1 min-w-0 bg-transparent text-th-text-primary font-mono text-xs py-1 outline-none placeholder-th-text-muted transition-colors"
-            @input="composer.patchParams({ seed: ($event.target as HTMLInputElement).value ? Number(($event.target as HTMLInputElement).value) : undefined })"
-          />
-          <!-- 自定义上下步进按钮 -->
-          <div class="flex flex-col flex-shrink-0">
-            <button class="text-th-text-muted hover:text-th-accent transition-colors leading-none px-1" @click="stepSeed(1)" title="INCREMENT" aria-label="increment">
-              <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 15l7-7 7 7" /></svg>
-            </button>
-            <button class="text-th-text-muted hover:text-th-accent transition-colors leading-none px-1" @click="stepSeed(-1)" title="DECREMENT" aria-label="decrement">
-              <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M19 9l-7 7-7-7" /></svg>
-            </button>
-          </div>
-          <!-- 骰子（随机种子）：明日方舟风格 SVG -->
-          <button class="text-th-text-muted hover:text-th-accent transition-colors px-1 flex items-center" @click="randomizeSeed" title="GENERATE_RANDOM" aria-label="random">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <rect x="3" y="3" width="18" height="18" rx="3" stroke-width="2" />
-              <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
-              <circle cx="16" cy="8" r="1.4" fill="currentColor" stroke="none" />
-              <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
-              <circle cx="8" cy="16" r="1.4" fill="currentColor" stroke="none" />
-              <circle cx="16" cy="16" r="1.4" fill="currentColor" stroke="none" />
-            </svg>
-          </button>
-          <button v-if="composer.params.seed != null" class="text-th-text-muted hover:text-th-error transition-colors px-1 flex items-center" @click="clearSeed" title="CLEAR" aria-label="clear">
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12" /></svg>
-          </button>
-        </div>
-      </div>
-
+    <p v-if="params.referenceTaskType && params.referenceTaskType !== 'auto'" class="mt-2 text-xs text-th-text-secondary">
+      {{ t('param.' + params.referenceTaskType + 'Hint') }}
+    </p>
+  </div>
+  <div>
+    <div class="field-label">{{ t('param.aspectRatio') }}</div>
+    <div class="choices ratio" role="group" :aria-label="t('param.aspectRatio')">
+      <button v-for="r in ratios" :key="r" :aria-pressed="params.ratio === r" @click="composer.patchParams({ ratio: r })">
+        <Icon v-if="r === 'adaptive'" name="expand" :size="19" />
+        <svg v-else width="24" height="20" viewBox="0 0 24 20" aria-hidden="true">
+          <rect :x="12 - sizes[r]![0] / 2" :y="10 - sizes[r]![1] / 2" :width="sizes[r]![0]" :height="sizes[r]![1]"
+            rx="2.5" stroke="currentColor" stroke-width="1.4" fill="none" />
+        </svg>
+        {{ r === 'adaptive' ? t('param.autoRatio') : r }}
+      </button>
     </div>
   </div>
+  <div>
+    <div class="field-label">{{ t('param.resolution') }}</div>
+    <div class="choices" role="group" :aria-label="t('param.resolution')">
+      <button v-for="r in resolutions" :key="r" :aria-pressed="params.resolution === r" @click="composer.patchParams({ resolution: r })">{{ r }}</button>
+    </div>
+  </div>
+  <div>
+    <div class="field-label">
+      <span>{{ t('param.duration') }}</span>
+      <label v-if="is25" class="ml-auto flex items-center gap-2 text-xs text-th-text-secondary cursor-pointer">
+        <input type="checkbox" :checked="params.duration === -1" :disabled="params.referenceTaskType === 'edit'"
+          @change="composer.patchParams({ duration: ($event.target as HTMLInputElement).checked ? -1 : 5 })" />{{ t('param.autoDuration') }}
+      </label>
+      <span class="text-th-accent tabular-nums">{{ params.duration === -1 ? t('param.auto') : params.duration + 's' }}</span>
+    </div>
+    <input v-if="params.duration !== -1" type="range" :aria-label="t('param.duration')" :min="DURATION_MIN" :max="composer.modelMeta.maxDuration"
+      :value="params.duration" :style="{ '--fill': durationPercent + '%' }"
+      @input="composer.patchParams({ duration: Number(($event.target as HTMLInputElement).value) })" />
+  </div>
+  <details class="border-t border-th-border pt-3">
+    <summary class="flex items-center gap-2 text-[13px] font-medium text-th-text-secondary hover:text-th-accent">
+      <Icon name="sliders" :size="17" /><span class="shrink-0">{{ t('param.advanced') }}</span>
+      <span class="ml-auto min-w-0 text-th-accent truncate text-xs">{{ enabledFlags.join(' · ') }}</span>
+      <Icon name="down" :size="16" />
+    </summary>
+    <div class="flex flex-col gap-2 pt-3">
+      <button v-for="[flag, label] in flags" :key="flag" role="switch" :aria-checked="params[flag]"
+        class="flex items-center justify-between min-h-9 text-sm" @click="composer.patchParams({ [flag]: !params[flag] })">
+        {{ t(label) }}<span class="switch"></span>
+      </button>
+      <div v-if="!is25" class="mt-2">
+        <label for="seed" class="field-label">{{ t('param.randSeed') }}</label>
+        <div class="flex gap-1 items-center">
+          <input id="seed" type="number" :value="params.seed ?? ''" :placeholder="t('param.seedPlaceholder')" class="no-spin field flex-1"
+            @input="composer.patchParams({ seed: ($event.target as HTMLInputElement).value ? Number(($event.target as HTMLInputElement).value) : undefined })" />
+          <button class="icon-btn" :title="t('param.decrease')" @click="stepSeed(-1)"><Icon name="minus" /></button>
+          <button class="icon-btn" :title="t('param.increase')" @click="stepSeed(1)"><Icon name="plus" /></button>
+          <button class="icon-btn" :title="t('param.randomize')" @click="randomizeSeed"><Icon name="dice" /></button>
+          <button class="icon-btn" :title="t('common.clear')" @click="clearSeed"><Icon name="close" /></button>
+        </div>
+      </div>
+    </div>
+  </details>
 </template>
+
+<style scoped>
+.choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.choices button { flex: 1; min-width: 54px; border-radius: 9px; min-height: 36px; background: var(--th-bg-elevated); border: 1px solid var(--th-border); color: var(--th-text-secondary); font-size: 13px; }
+.choices button:hover { color: white; border-color: #5e5953; }
+.choices button[aria-pressed=true] { background: var(--gold-tint); color: var(--th-accent); border-color: var(--gold-border); }
+.ratio { flex-wrap: nowrap; }
+.ratio button { display: flex; flex-direction: column; justify-content: center; gap: 4px; align-items: center; font-size: 11px; min-width: 0; min-height: 54px; }
+.ratio button:last-child { min-width: max-content; padding-inline: 4px; }
+input[type=range] { display: block; width: 100%; height: 18px; cursor: pointer; appearance: none; background: linear-gradient(to right, var(--th-accent) var(--fill), #414144 var(--fill)) center / 100% 4px no-repeat; }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 100%; background: #efd29e; box-shadow: 0 0 0 4px #e9ca9014; }
+details[open] summary > svg:last-child { transform: rotate(180deg); }
+@media(max-width: 425px), (max-height: 820px) {
+  .ratio { gap: 4px; }
+  .ratio button { min-height: 48px; gap: 2px; }
+}
+@media(max-width: 360px) {
+  .ratio { gap: 3px; }
+  .ratio button:last-child { padding-inline: 2px; }
+}
+</style>
