@@ -94,13 +94,15 @@ export async function ingestFile(file: File, role: AssetRole, provider: Provider
 /** 从公网 URL 创建素材引用（不下载，提交时直传）。 */
 export async function ingestUrl(url: string, role: AssetRole, name = ''): Promise<StoredAsset> {
   const kind = roleKind(role)
+  // 查询参数可能包含临时签名，不用于文件名或格式推断。
+  const filename = name || url.split(/[?#]/, 1)[0].split('/').pop() || 'remote'
   const asset: StoredAsset = {
     id: generateId(),
     role,
     kind,
     blobId: '',           // 无本地 blob
-    name: name || url.slice(url.lastIndexOf('/') + 1) || 'remote',
-    mime: guessMime(name || url, kind),
+    name: filename,
+    mime: guessMime(filename, kind),
     size: 0,
     sourceUrl: url,
     createdAt: Date.now(),

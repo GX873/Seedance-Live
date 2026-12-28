@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { DEFAULT_MODEL, SEEDANCE_25, SEEDANCE_25_FLASH } from '@/config/models'
 import { defaultParams } from '@/config/options'
-import { getAllTasks, getAsset, putCover } from '@/db/repos'
+import { getAllTasks, getAsset, putAsset, putCover, putTask } from '@/db/repos'
+import { ingestUrl } from '@/lib/asset'
 import { seedanceProvider } from '@/provider/seedanceProvider'
 import { useComposerStore } from '@/stores/composer'
 import { useSettingsStore } from '@/stores/settings'
@@ -63,6 +64,25 @@ describe('Seedance 2.5 composer', () => {
     expect(composer.renderParams).toMatchObject({ model: DEFAULT_MODEL, duration: 15, resolution: '1080p' })
   })
 
+  it('hydrates URL-only assets and replaces a signed link without changing history, numbering or editing mode', async () => {
+    const source = 'https://cdn.example.invalid/original.MOV?signature=private/part'
+    const first = await ingestUrl(source, 'referenceVideo')
+    const second = await ingestUrl('asset://asset-123', 'referenceVideo')
+    expect(first).toMatchObject({ name: 'original.MOV', mime: 'video/quicktime', blobId: '', size: 0, sourceUrl: source })
+    expect(second.name).toBe('asset-123')
+    const draft = { params: { ...defaultParams(SEEDANCE_25), referenceTaskType: 'edit' }, assetIds: [first.id, second.id] }
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'seedance-live:composer' ? JSON.stringify(draft) : null, setItem: vi.fn() })
+    const composer = useComposerStore()
+    await composer.initAssets()
+    expect(composer.assets).toEqual([first, second])
+    const next = await ingestUrl('https://cdn.example.invalid/new', 'referenceVideo')
+    composer.replaceAsset(first.id, next)
+    expect(composer.assetIds).toEqual([next.id, second.id])
+    expect(composer.assets).toEqual([next, second])
+    expect(composer.renderParams).toMatchObject({ referenceTaskType: 'edit', duration: -1, ratio: 'adaptive' })
+    expect(await getAsset(first.id)).toEqual(first)
+  })
+
   it('restores user parameters when sources are removed or providers switch', () => {
     const settings = useSettingsStore()
     const profileId = settings.activeProfile.id
@@ -88,6 +108,29 @@ describe('Seedance 2.5 composer', () => {
 
 describe('Seedance 2.5 task submission', () => {
   it.each([
+    { id: 'legacy-video', expected: '公网链接' },
+    { id: 'missing-video', expected: '不可用' },
+    { id: 'signed-video', expected: '原供应商' },
+  ])('preserves the failed task when retry cannot use $id', async ({ id, expected }) => {
+    const settings = useSettingsStore()
+    const tasks = useTasksStore()
+    const failed = {
+      id: `task-${id}`, prompt: 'Edit the sky', params: defaultParams(SEEDANCE_25), assetIds: [id],
+      providerId: settings.activeProfile.id, providerKind: 'seedance' as const, remoteTaskId: 'original',
+      status: 'failed' as const, recoverable: false, error: 'previous error', createdAt: 10, finishedAt: 20, elapsed: 10,
+    }
+    if (id === 'legacy-video') await putAsset({ ...video, id, sourceUrl: undefined, blobId: 'old-file' })
+    if (id === 'signed-video') await putAsset({ ...video, id, sourceUrl: 'https://cdn.example.invalid/f.mov?sig=test' })
+    await putTask(failed)
+    tasks.tasks.push(failed)
+    settings.addProfile('custom')
+    if (id === 'signed-video') settings.removeProfile(failed.providerId)
+    await expect(tasks.retryTask(failed.id)).resolves.toEqual({ ok: false, error: expect.stringContaining(expected) })
+    expect(tasks.tasks[0]).toEqual(failed)
+    expect((await getAllTasks()).find(t => t.id === failed.id)).toEqual(failed)
+  })
+
+  it.each([
     { override: '', expected: 'doubao-seedance-2-5-260628' },
     { override: SEEDANCE_25_FLASH, expected: 'doubao-seedance-2-5-flash-261115' },
     { override: 'ep-test', expected: 'ep-test' },
@@ -99,6 +142,7 @@ describe('Seedance 2.5 task submission', () => {
     const composer = useComposerStore()
     composer.setModel(SEEDANCE_25)
     composer.setPrompt('Edit the sky')
+    await putAsset(video)
     composer.addAsset(video)
     composer.patchParams({ referenceTaskType: 'edit', duration: 12, seed: 12 })
     const tasks = useTasksStore()
@@ -106,8 +150,10 @@ describe('Seedance 2.5 task submission', () => {
     expect(result.ok).toBe(true)
     expect(composer.params.referenceTaskType).toBeUndefined()
     profile.model = DEFAULT_MODEL
+    const firstSubmission = tasks.tasks.find(t => t.id === result.taskId)!.createdAt
     await tasks.retryTask(result.taskId!)
     const task = (await getAllTasks()).find(t => t.id === result.taskId)!
+    expect(task.createdAt).toBeGreaterThan(firstSubmission)
     expect(task.modelId).toBe(expected)
     expect(task.params).toMatchObject({ model: override === SEEDANCE_25_FLASH ? SEEDANCE_25_FLASH : SEEDANCE_25, ratio: 'adaptive', duration: -1 })
 

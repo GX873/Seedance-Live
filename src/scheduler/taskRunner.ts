@@ -5,6 +5,7 @@ import { resolveProvider } from '@/provider/resolve'
 import { getAssets } from '@/db/repos'
 import { saveTaskResult } from '@/services/taskResult'
 import { log } from '@/lib/logger'
+import { videoProviderChanged } from '@/lib/referenceVideo'
 import {
   POLL_LOG_EVERY_SEC,
   POLL_MAX_DURATION_SEC,
@@ -21,7 +22,7 @@ export interface TaskRunnerDependencies {
   getProxy: () => ProxyConfig | undefined
   getPollIntervalSec: () => number
   translate: (key: string, params?: Record<string, string | number>) => string
-  onStorageError: (error: unknown) => void
+  onStorageError: (error: unknown, task: VideoTask) => void
   onSucceeded: (task: VideoTask) => void
 }
 
@@ -73,6 +74,7 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
     if (activeRuns.has(taskId)) return
     const initialTask = deps.getTask(taskId)
     if (!initialTask) return
+    const submittedAt = initialTask.createdAt
     const runToken = Symbol(taskId)
     activeRuns.set(taskId, runToken)
     clearTimer(taskId)
@@ -84,13 +86,14 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
       profile: profile.name,
       model: initialTask.modelId || profile.model || initialTask.params.model,
       prompt: initialTask.prompt.slice(0, 60),
-    }, taskId)
+    }, taskId, submittedAt)
 
     try {
       await deps.patchTask(taskId, { status: 'running', error: null })
       const task = deps.getTask(taskId)
       if (!task || controller.signal.aborted) return
       const assets = await getAssets(task.assetIds)
+      if (videoProviderChanged(task, profile, assets)) throw new Error(tr('error.videoProviderChanged'))
       const context: SubmitContext = {
         task,
         assets,
@@ -100,21 +103,21 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
         timeoutSec: SUBMIT_TIMEOUT_SEC,
         onEnqueued: async (remoteTaskId) => {
           if (controller.signal.aborted) return
-          log.info('submit', tr('log.enqueued', { id: remoteTaskId }), undefined, taskId)
+          log.info('submit', tr('log.enqueued', { id: remoteTaskId }), undefined, taskId, submittedAt)
           await deps.patchTask(taskId, { remoteTaskId, recoverable: false, remoteStatus: 'queued' })
         },
       }
       await provider.submit(context)
-      await pollLoop(taskId, controller)
+      if (!controller.signal.aborted) await pollLoop(taskId, controller, submittedAt)
     } catch (error) {
       if (controller.signal.aborted) return
       const currentTask = deps.getTask(taskId)
       const message = errorMessage(error, initialTask, profile)
       if (isRecoverableError(error) && currentTask?.remoteTaskId) {
         await markRecoverable(taskId, message)
-        scheduleRecover(taskId)
+        scheduleRecover(taskId, submittedAt)
       } else {
-        log.error('submit', tr('log.submitFailed', { msg: message }), undefined, taskId)
+        log.error('submit', tr('log.submitFailed', { msg: message }), undefined, taskId, submittedAt)
         await deps.patchTask(taskId, {
           status: 'failed',
           error: message,
@@ -139,17 +142,17 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
     clearTimer(taskId)
     const controller = newController(taskId)
     try {
-      await pollLoop(taskId, controller)
+      await pollLoop(taskId, controller, task.createdAt)
     } finally {
       if (activeRuns.get(taskId) === runToken) activeRuns.delete(taskId)
       releaseController(taskId, controller)
     }
   }
 
-  async function pollLoop(taskId: string, controller: AbortController) {
+  async function pollLoop(taskId: string, controller: AbortController, submittedAt: number) {
     const initialTask = deps.getTask(taskId)
     if (!initialTask?.remoteTaskId) {
-      log.warn('poll', tr('log.pollCannotStart'), { taskId }, taskId)
+      log.warn('poll', tr('log.pollCannotStart'), { taskId }, taskId, submittedAt)
       return
     }
     const profile = deps.getProfile(initialTask)
@@ -164,7 +167,7 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
       id: initialTask.remoteTaskId,
       interval: pollIntervalSec,
       max: POLL_MAX_DURATION_SEC,
-    }), undefined, taskId)
+    }), undefined, taskId, submittedAt)
 
     while (!controller.signal.aborted) {
       const currentTask = deps.getTask(taskId)
@@ -172,7 +175,7 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
       const elapsedMs = Date.now() - startedAt
       if (elapsedMs > POLL_MAX_DURATION_SEC * 1000) {
         const error = tr('error.timeout', { n: Math.round(elapsedMs / 1000) })
-        log.error('poll', error, undefined, taskId)
+        log.error('poll', error, undefined, taskId, submittedAt)
         await deps.patchTask(taskId, {
           status: 'failed',
           error,
@@ -185,7 +188,7 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
       }
 
       try {
-        const result = await provider.poll(profile, currentTask.remoteTaskId, controller.signal, deps.getProxy(), taskId)
+        const result = await provider.poll(profile, currentTask.remoteTaskId, controller.signal, deps.getProxy(), taskId, submittedAt)
         if (controller.signal.aborted) return
         recoverAttempts.delete(taskId)
         if (result.status === 'succeeded') {
@@ -205,14 +208,14 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
             // 这是正确行为：远端任务已完成、视频已下载，取消操作来得太晚。
             if (controller.signal.aborted || deps.getTask(taskId)?.status === 'cancelled') return
             deps.replaceTask(saved.task)
-            if (saved.videoDownloaded) log.info('poll', tr('log.videoDownloaded', { n: saved.videoSize }), undefined, taskId)
-            else log.warn('poll', tr('log.videoDownloadFailed'), { url: result.videoUrl }, taskId)
+            if (saved.videoDownloaded) log.info('poll', tr('log.videoDownloaded', { n: saved.videoSize }), undefined, taskId, submittedAt)
+            else log.warn('poll', tr('log.videoDownloadFailed'), undefined, taskId, submittedAt)
             deps.onSucceeded(saved.task)
           } catch (error) {
             if (controller.signal.aborted) return
             const message = errorMessage(error, initialTask, profile)
-            log.error('task', tr('log.saveFailed', { msg: message }), undefined, taskId)
-            deps.onStorageError(error)
+            log.error('task', tr('log.saveFailed', { msg: message }), undefined, taskId, submittedAt)
+            deps.onStorageError(error, latestTask)
             const failedTask: VideoTask = {
               ...latestTask,
               status: 'failed',
@@ -230,8 +233,8 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
         }
         if (result.status === 'failed' || result.status === 'cancelled' || result.status === 'expired') {
           const error = result.error ? errorMessage(result.error, currentTask, profile) : tr('error.genFailed', { status: result.status })
-          if (result.status === 'cancelled') log.info('poll', tr('log.pollCancelled'), undefined, taskId)
-          else log.error('poll', error, { status: result.status }, taskId)
+          if (result.status === 'cancelled') log.info('poll', tr('log.pollCancelled'), undefined, taskId, submittedAt)
+          else log.error('poll', error, { status: result.status }, taskId, submittedAt)
           await deps.patchTask(taskId, {
             status: result.status,
             remoteStatus: result.status,
@@ -251,17 +254,17 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
           log.info('poll', tr('log.pollRunning', { n: Math.round((now - startedAt) / 1000) }), {
             remoteStatus: result.status,
             progress: result.progress,
-          }, taskId)
+          }, taskId, submittedAt)
         }
       } catch (error) {
         if (controller.signal.aborted) return
         const message = errorMessage(error, initialTask, profile)
         if (isRecoverableError(error)) {
           await markRecoverable(taskId, message)
-          scheduleRecover(taskId)
+          scheduleRecover(taskId, submittedAt)
           return
         }
-        log.warn('poll', tr('log.pollErrorRetry', { msg: message }), undefined, taskId)
+        log.warn('poll', tr('log.pollErrorRetry', { msg: message }), undefined, taskId, submittedAt)
       }
 
       try {
@@ -276,14 +279,14 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
     await deps.patchTask(taskId, { status: 'running', recoverable: true, error })
   }
 
-  function scheduleRecover(taskId: string) {
+  function scheduleRecover(taskId: string, submittedAt: number) {
     clearTimer(taskId)
     const attempts = (recoverAttempts.get(taskId) ?? 0) + 1
     recoverAttempts.set(taskId, attempts)
     if (attempts > RECOVER_MAX_ATTEMPTS) {
       recoverAttempts.delete(taskId)
       const error = tr('error.recoverExhausted')
-      log.error('poll', error, undefined, taskId)
+      log.error('poll', error, undefined, taskId, submittedAt)
       void deps.patchTask(taskId, {
         status: 'failed',
         error,

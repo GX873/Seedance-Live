@@ -18,6 +18,8 @@ export interface LogEntry {
   abbreviated: boolean
   dataSize: number
   taskId?: string
+  /** 本地任务的 createdAt；手动重试会更新，恢复轮询不变。 */
+  submittedAt?: number
 }
 
 const MAX_ENTRIES = 500
@@ -54,7 +56,9 @@ export function isSubmitRequest(entry: LogEntry): entry is LogEntry & { data: { 
 }
 
 export function exportEntries(entries: LogEntry[]) {
-  return entries.map(({ id, ts, level, category, message, data, taskId }) => ({ id, ts, level, category, message, data, taskId }))
+  return entries.map(({ id, ts, level, category, message, data, taskId, submittedAt }) => ({
+    id, ts, level, category, message, data, taskId, submittedAt,
+  }))
 }
 
 export const useLogsStore = defineStore('logs', () => {
@@ -97,7 +101,7 @@ export const useLogsStore = defineStore('logs', () => {
       .map(task => diagnostic({
         ts: task.finishedAt ?? task.createdAt, level: 'error', category: task.remoteTaskId ? 'poll' : 'submit',
         message: task.prompt ? task.error!.replaceAll(task.prompt, '***') : task.error!,
-        taskId: task.id, data: { status: task.status },
+        taskId: task.id, submittedAt: task.createdAt, data: { status: task.status },
       }))
     save({ seeded: true, entries: [...history.entries, ...failures] })
     entries.value = [...entries.value, ...failures.map(e => restoredEntry(e, pastId--))].slice(0, MAX_ENTRIES)
@@ -105,9 +109,9 @@ export const useLogsStore = defineStore('logs', () => {
 
   const unreadErrors = computed(() => entries.value.filter(e => e.level === 'error').length)
 
-  function push(level: LogLevel, category: LogCategory, message: string, data?: unknown, taskId?: string) {
+  function push(level: LogLevel, category: LogCategory, message: string, data?: unknown, taskId?: string, submittedAt?: number) {
     if (!isVerbose.value && level !== 'warn' && level !== 'error') return
-    const entry = { id: seq++, ts: Date.now(), level, category, message, data, taskId, ...describeData(data) }
+    const entry = { id: seq++, ts: Date.now(), level, category, message, data, taskId, submittedAt, ...describeData(data) }
     const next: LogEntry[] = [entry]
     let size = entry.dataSize
     for (const previous of entries.value) {

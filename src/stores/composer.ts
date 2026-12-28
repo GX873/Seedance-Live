@@ -164,6 +164,14 @@ export const useComposerStore = defineStore('composer', () => {
     assetIds.value.push(asset.id)
   }
 
+  // 新引用仅替换草稿中的同一位置，历史任务仍使用原素材 ID。
+  function replaceAsset(id: string, asset: StoredAsset) {
+    const index = assets.value.findIndex(a => a.id === id)
+    if (index < 0) return
+    assets.value[index] = asset
+    assetIds.value[index] = asset.id
+  }
+
   function removeAsset(id: string) {
     assets.value = assets.value.filter((a) => a.id !== id)
     assetIds.value = assetIds.value.filter((aid) => aid !== id)
@@ -222,6 +230,7 @@ export const useComposerStore = defineStore('composer', () => {
     setModel,
     canAddAsset,
     addAsset,
+    replaceAsset,
     removeAsset,
     swapAssets,
     clearAssets,

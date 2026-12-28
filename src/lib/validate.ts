@@ -1,5 +1,6 @@
 import type { AssetRole, ProviderProfile, SeedanceModel, StoredAsset, VideoParams } from '@/types'
 import { exceedsImageLimit, imagePadding } from './seedanceImage'
+import { isVideoSource } from './referenceVideo'
 import { DEFAULT_MODEL, MODEL_META, SEEDANCE_25_MAX_REQUEST_BYTES, needsAdaptiveRatio } from '@/config/models'
 import { DURATION_MIN, PROMPT_MAX } from '@/config/options'
 import { useI18nStore } from '@/stores/i18n'
@@ -56,6 +57,7 @@ export function validateAssets(assets: StoredAsset[], model: SeedanceModel = DEF
   const allImages = assets.filter(a => a.kind === 'image')
   if ((is25 ? allImages : images).some(a => exceedsImageLimit(a.size, is25))) errors.push(t('validate.imageSize'))
   if (provider === 'seedance') {
+    if (videos.some(a => !isVideoSource(a.sourceUrl))) errors.push(t('validate.videoSource'))
     for (const asset of allImages) {
       const padding = imagePadding(asset)
       if (padding?.error) {
@@ -66,8 +68,11 @@ export function validateAssets(assets: StoredAsset[], model: SeedanceModel = DEF
   }
   if (videos.some(a => a.size > limits.videoMaxMB * mb)) errors.push(t('validate.videoSize', { n: limits.videoMaxMB }))
   if (audios.some(a => a.size > 15 * mb)) errors.push(t('validate.audioSize'))
-  // 只估算本地素材，直传 URL 不计入 Base64 大小。
-  const encodedBytes = assets.reduce((sum, a) => sum + (a.sourceUrl ? 0 : 4 * Math.ceil(a.size / 3)), 0)
+  // 旧草稿中的本地视频在官方接口下需要换成引用，不会计入 Base64 体积。
+  const encodedBytes = assets.reduce((sum, a) => {
+    if (a.sourceUrl || (provider === 'seedance' && a.role === 'referenceVideo')) return sum
+    return sum + 4 * Math.ceil(a.size / 3)
+  }, 0)
   if (is25 && encodedBytes >= SEEDANCE_25_MAX_REQUEST_BYTES) errors.push(t('validate.requestSize'))
 
   const max = limits.mediaSeconds

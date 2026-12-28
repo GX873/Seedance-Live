@@ -156,6 +156,12 @@ defineExpose({ focusPrompt: () => prompt.value?.focus() })
   .segments { margin-bottom: 8px; }
   #seedance-model { font-size: 12px; }
 }
+@media (min-width: 961px) and (max-height: 900px) {
+  .editor:has(.video-task) { gap: clamp(9px, 4vh - 22px, 14px); }
+}
+@media (min-width: 961px) and (max-height: 820px) {
+  .editor:has(.video-task) .prompt-wrap :deep(textarea) { min-height: 48px; height: 48px; }
+}
 @media(max-width: 374px) {
   .editor-heading .section-heading { font-size: 15px; }
   .editor-heading .section-heading svg, .model-icon:first-child { display: none; }

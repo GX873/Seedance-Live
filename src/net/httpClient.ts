@@ -17,6 +17,7 @@ export interface HttpOptions {
   logCategory?: 'http' | 'submit' | 'poll' | 'test' | 'ai'
   redactApiKey?: string
   taskId?: string
+  submittedAt?: number
   retry?: RetryOptions
 }
 
@@ -74,8 +75,8 @@ export async function httpFetch<T = unknown>(url: string, opts: HttpOptions = {}
       headers: redactHeaders(opts.headers, opts.redactApiKey),
       body: requestBodyForLog(opts.body, cat === 'submit', opts.redactApiKey),
     }
-    if (cat === 'submit') log.info(cat, t('log.submitRequest', { method, url: logUrl }), data, opts.taskId)
-    else log.debug(cat, `${method} ${logUrl}`, data, opts.taskId)
+    if (cat === 'submit') log.info(cat, t('log.submitRequest', { method, url: logUrl }), data, opts.taskId, opts.submittedAt)
+    else log.debug(cat, `${method} ${logUrl}`, data, opts.taskId, opts.submittedAt)
   }
 
   const retry = method === 'GET' ? opts.retry : undefined
@@ -104,11 +105,11 @@ export async function httpFetch<T = unknown>(url: string, opts: HttpOptions = {}
         continue
       }
       if (timedOut) {
-        log.error(cat, `${t('http.logTimeout', { method, url: logUrl })} (attempts: ${attempt + 1})`, undefined, opts.taskId)
+        log.error(cat, `${t('http.logTimeout', { method, url: logUrl })} (attempts: ${attempt + 1})`, undefined, opts.taskId, opts.submittedAt)
         throw new HttpError(t('http.timeout'), 'timeout')
       }
       const message = err instanceof Error ? mask(err.message) : t('http.networkFailed')
-      log.error(cat, `${t('http.logNetworkError', { method, url: logUrl })} (attempts: ${attempt + 1})`, message, opts.taskId)
+      log.error(cat, `${t('http.logNetworkError', { method, url: logUrl })} (attempts: ${attempt + 1})`, message, opts.taskId, opts.submittedAt)
       throw new HttpError(message, 'network')
     }
     linked.cleanup()
@@ -132,18 +133,18 @@ export async function httpFetch<T = unknown>(url: string, opts: HttpOptions = {}
     } catch {
       // 忽略
     }
-    log.error(cat, `HTTP ${res.status} ${method} ${logUrl} (attempts: ${attempt + 1})`, raw, opts.taskId)
+    log.error(cat, `HTTP ${res.status} ${method} ${logUrl} (attempts: ${attempt + 1})`, raw, opts.taskId, opts.submittedAt)
     throw new HttpError(`HTTP ${res.status}${detail}`, 'http', res.status)
   }
 
   if (opts.responseType === 'blob') {
     const blob = await res.blob()
-    log.debug(cat, t('http.logResponseBlob', { status: res.status, n: blob.size }), { attempts: attempt + 1 }, opts.taskId)
+    log.debug(cat, t('http.logResponseBlob', { status: res.status, n: blob.size }), { attempts: attempt + 1 }, opts.taskId, opts.submittedAt)
     return blob as unknown as T
   }
   if (opts.responseType === 'text') {
     const txt = await res.text()
-    log.debug(cat, t('http.logResponse', { status: res.status }), { attempts: attempt + 1, body: txt.slice(0, 1000) }, opts.taskId)
+    log.debug(cat, t('http.logResponse', { status: res.status }), { attempts: attempt + 1, body: txt.slice(0, 1000) }, opts.taskId, opts.submittedAt)
     return txt as unknown as T
   }
   // 默认按 JSON 解析；若服务器返回非 JSON（如 HTML 错误页），兜底读取文本并抛带上下文的错误
@@ -151,14 +152,14 @@ export async function httpFetch<T = unknown>(url: string, opts: HttpOptions = {}
   if (!contentType.includes('application/json')) {
     const txt = await res.text().catch(() => '')
     const preview = mask(txt).slice(0, 500)
-    log.error(cat, t('http.notJson', { ct: contentType || '未知' }), preview, opts.taskId)
+    log.error(cat, t('http.notJson', { ct: contentType || '未知' }), preview, opts.taskId, opts.submittedAt)
     throw new HttpError(t('http.notJsonError', { status: res.status, preview }), 'http', res.status)
   }
   const json = await res.json()
   const response = cat === 'submit' || opts.redactApiKey ? redactJson(json, opts.redactApiKey) : json
   const status = t('http.logResponse', { status: res.status })
   log.debug(cat, cat === 'submit' ? `${t('log.rawSubmitResponse')} · ${status}` : status,
-    attempt > 0 ? { attempts: attempt + 1, response } : response, opts.taskId)
+    attempt > 0 ? { attempts: attempt + 1, response } : response, opts.taskId, opts.submittedAt)
   return json as T
 }
 

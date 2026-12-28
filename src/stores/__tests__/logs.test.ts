@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defaultParams } from '@/config/options'
 import { getAllTasks, putTask } from '@/db/repos'
 import { HISTORY_LIMIT } from '@/lib/logHistory'
+import { groupLogs, logGroupKey } from '@/lib/logGroups'
 import { exportEntries, useLogsStore } from '@/stores/logs'
 import { useTasksStore } from '@/stores/tasks'
 import type { VideoTask } from '@/types'
@@ -29,6 +30,54 @@ beforeEach(() => {
   })
 })
 afterEach(() => vi.unstubAllGlobals())
+
+describe('submission log groups', () => {
+  it('isolates overlapping IDs, manual retries, late responses and system logs without copying payloads', () => {
+    const logs = reload()
+    const data = { method: 'POST', body: { prompt: 'only in this submission' } }
+    logs.push('info', 'submit', 'request A', data, 'abcdefgh-1', 100)
+    logs.push('info', 'submit', 'request B', undefined, 'abcdefgh-2', 100)
+    logs.push('error', 'poll', 'first failure', { status: 'failed' }, 'abcdefgh-1', 100)
+    logs.push('info', 'submit', 'retry A', undefined, 'abcdefgh-1', 200)
+    logs.push('info', 'settings', 'system')
+    logs.push('debug', 'poll', 'late response A', undefined, 'abcdefgh-1', 100)
+    const groups = groupLogs(logs.entries)
+    expect(groups.size).toBe(4)
+    expect(groups.get('system')?.entries.map(e => e.message)).toEqual(['system'])
+    const first = groups.get(logGroupKey(logs.entries[0]))!
+    expect(first.entries.map(e => e.message)).toEqual(['late response A', 'first failure', 'request A'])
+    expect(first.errors).toBe(1)
+    expect(first.entries[2].data).toBe(data)
+    const retry = groups.get(logGroupKey(logs.entries[2]))!
+    expect(exportEntries(retry.entries)).toMatchObject([{ message: 'retry A', taskId: 'abcdefgh-1', submittedAt: 200 }])
+    expect(JSON.stringify(exportEntries(retry.entries))).not.toContain(data.body.prompt)
+  })
+
+  it('keeps recovery in the same group across reloads even with detailed logs off', () => {
+    const logs = reload()
+    logs.setVerbose(false)
+    logs.push('info', 'submit', 'omitted', undefined, 'same', 0)
+    logs.push('warn', 'poll', 'offline', { body: 'not saved' }, 'same', 0)
+    const restored = reload()
+    restored.push('error', 'poll', 'expired', { status: 'expired' }, 'same', 0)
+    restored.push('error', 'submit', 'early failure on retry', undefined, 'same', 120)
+    const groups = groupLogs(reload().entries)
+    expect([...groups.values()].map(g => [g.submittedAt, g.entries.map(e => e.message)])).toEqual([
+      [120, ['early failure on retry']], [0, ['expired', 'offline']],
+    ])
+    expect([...storage.values()].join('')).not.toContain('not saved')
+  })
+
+  it('does not merge separate legacy terminal errors or assume they belong to a new retry', () => {
+    const logs = reload()
+    logs.push('warn', 'poll', 'legacy warning', undefined, 'old')
+    logs.push('error', 'poll', 'one', { status: 'failed' }, 'old')
+    logs.push('error', 'poll', 'two', { status: 'failed' }, 'old')
+    const next = reload()
+    next.push('info', 'submit', 'new', undefined, 'old', 200)
+    expect(groupLogs(next.entries).size).toBe(4)
+  })
+})
 
 describe('local diagnostic history', () => {
   it('restores errors and warnings immediately in order, even with detailed logging off', () => {
@@ -63,7 +112,7 @@ describe('local diagnostic history', () => {
     await useTasksStore().initTasks()
     logs.restoreFailures([failed])
     expect(logs.entries[0]).toBe(first)
-    expect(logs.entries[1]).toMatchObject({ ts: 200, taskId: 'task-1', category: 'poll', level: 'error', message: ratio })
+    expect(logs.entries[1]).toMatchObject({ ts: 200, taskId: 'task-1', submittedAt: 100, category: 'poll', level: 'error', message: ratio })
     const next = reload()
     await useTasksStore().initTasks()
     expect(next.entries.map(e => e.message)).toEqual(['startup', ratio, 'expired'])
@@ -136,5 +185,13 @@ describe('local diagnostic history', () => {
     expect(reload().storageFailed).toBe(true)
     storage.set(key, JSON.stringify({ entries: [null, { ts: 1, level: 'warn', category: 'task', message: 'bad', taskId: 1 }] }))
     expect(reload().entries).toEqual([])
+    const warning = { ts: 1, level: 'warn', category: 'task', message: 'old', taskId: 'task-1' }
+    storage.set(key, JSON.stringify({ entries: [
+      { ...warning, ts: Number.MAX_SAFE_INTEGER },
+      { ...warning, submittedAt: Number.MAX_SAFE_INTEGER },
+    ] }))
+    const restored = reload()
+    expect(restored.entries).toHaveLength(1)
+    expect(logGroupKey(restored.entries[0])).toBe('legacy:task-1')
   })
 })

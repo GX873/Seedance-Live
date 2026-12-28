@@ -47,6 +47,7 @@ export const seedanceProvider: VideoProvider = {
   async submit(ctx: SubmitContext): Promise<{ remoteTaskId: string }> {
     const { t } = useI18nStore()
     const { task, assets, profile, proxy, signal } = ctx
+    if (assets.length !== task.assetIds.length) throw new Error(t('error.retrySource'))
     const payload = await buildSeedancePayload(task.params, task.prompt, assets)
     payload.model = task.modelId || profile.model || task.params.model
     const body = JSON.stringify(payload)
@@ -66,9 +67,10 @@ export const seedanceProvider: VideoProvider = {
       logCategory: 'submit',
       redactApiKey: profile.apiKey,
       taskId: task.id,
+      submittedAt: task.createdAt,
     })
     const remoteTaskId = extractTaskId(res)
-    log.info('submit', t('log.enqueuedLocal', { id: remoteTaskId }), undefined, task.id)
+    log.info('submit', t('log.enqueuedLocal', { id: remoteTaskId }), undefined, task.id, task.createdAt)
     await ctx.onEnqueued(remoteTaskId)
     return { remoteTaskId }
   },
@@ -79,6 +81,7 @@ export const seedanceProvider: VideoProvider = {
     signal: AbortSignal,
     proxy?: ProxyConfig,
     taskId?: string,
+    submittedAt?: number,
   ): Promise<PollResult> {
     const { t } = useI18nStore()
     const url = buildApiUrl(profile.baseUrl, `/contents/generations/tasks/${encodeURIComponent(remoteTaskId)}`)
@@ -90,10 +93,11 @@ export const seedanceProvider: VideoProvider = {
       proxy,
       logCategory: 'poll',
       taskId,
+      submittedAt,
       redactApiKey: profile.apiKey,
       retry: { retries: 2 },
     })
-    log.debug('poll', t('log.rawPollResponse'), redactJson(res, profile.apiKey), taskId)
+    log.debug('poll', t('log.rawPollResponse'), redactJson(res, profile.apiKey), taskId, submittedAt)
     const task = parseTask(res)
     const status = (task.status ?? '').toLowerCase()
     if (status === 'succeeded') {
@@ -101,7 +105,7 @@ export const seedanceProvider: VideoProvider = {
       if (!videoUrl) {
         return { status: 'failed', error: t('error.noVideoUrl') }
       }
-      log.info('poll', t('log.successVideoUrl', { url: videoUrl.slice(0, 80) }), undefined)
+      log.info('poll', t('log.successVideoUrl', { url: redactText(videoUrl, profile.apiKey).slice(0, 80) }), undefined, taskId, submittedAt)
       return {
         status: 'succeeded',
         videoUrl,

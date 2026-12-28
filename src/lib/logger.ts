@@ -4,7 +4,7 @@ const credential = /^(?:proxy-authorization|authorization|cookie|set-cookie|(?:x
 
 export function redactText(text: string, apiKey?: string): string {
   if (apiKey) text = text.replaceAll(apiKey, '***')
-  return text.replace(/([?&](?:key|api[-_]?key|(?:(?:access|refresh|id|auth)[-_]?)?token|(?:x-[\w-]+-)?signature|secret)=)[^&#\s"']+/gi, '$1***')
+  return text.replace(/([?&](?:key|(?:api|auth)[-_]?key|(?:(?:access|refresh|id|auth)[-_]?)?token|(?:x-[\w-]+-)?(?:signature|credential|security-token)|sig|sign|secret)=)[^&#\s"']+/gi, '$1***')
 }
 
 export function redactHeaders(headers?: Record<string, string>, apiKey?: string): Record<string, string> | undefined {
@@ -29,9 +29,11 @@ export function redactJson(value: unknown, apiKey?: string): unknown {
 }
 
 // 直接用 store push；store 在 Pinia 初始化后可用。调用方都在组件/store 运行时，安全。
-function push(level: LogLevel, category: LogCategory, message: string, data?: unknown, taskId?: string) {
+type LogArgs = [category: LogCategory, message: string, data?: unknown, taskId?: string, submittedAt?: number]
+function push(level: LogLevel, ...args: LogArgs) {
+  const [category, message, data] = args
   try {
-    useLogsStore().push(level, category, message, data, taskId)
+    useLogsStore().push(level, ...args)
   } catch {
     // store 未初始化时仅输出下方的控制台日志
   }
@@ -41,8 +43,8 @@ function push(level: LogLevel, category: LogCategory, message: string, data?: un
 }
 
 export const log = {
-  debug: (category: LogCategory, message: string, data?: unknown, taskId?: string) => push('debug', category, message, data, taskId),
-  info: (category: LogCategory, message: string, data?: unknown, taskId?: string) => push('info', category, message, data, taskId),
-  warn: (category: LogCategory, message: string, data?: unknown, taskId?: string) => push('warn', category, message, data, taskId),
-  error: (category: LogCategory, message: string, data?: unknown, taskId?: string) => push('error', category, message, data, taskId),
+  debug: (...args: LogArgs) => push('debug', ...args),
+  info: (...args: LogArgs) => push('info', ...args),
+  warn: (...args: LogArgs) => push('warn', ...args),
+  error: (...args: LogArgs) => push('error', ...args),
 }

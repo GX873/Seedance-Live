@@ -78,8 +78,9 @@ export function useTaskActions(getTask: () => VideoTask | undefined) {
   async function retry() {
     const task = getTask()
     if (!task) return
-    await tasks.retryTask(task.id)
-    toast.show(t('toast.retried'), 'success')
+    const result = await tasks.retryTask(task.id)
+    if (!result.ok) toast.show(result.error, 'error', 6000)
+    else toast.show(t('toast.retried'), 'success')
   }
 
   async function cancel() {

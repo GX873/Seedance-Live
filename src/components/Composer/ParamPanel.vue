@@ -55,9 +55,9 @@ const durationPercent = computed(() => (params.value.duration - DURATION_MIN) / 
 </script>
 
 <template>
-  <div v-if="showVideoTask">
+  <div v-if="showVideoTask" class="video-task inline-control">
     <div class="field-label">{{ t('param.videoTask') }}</div>
-    <div class="segments">
+    <div class="segments" role="group" :aria-label="t('param.videoTask')">
       <button v-for="kind in videoTasks" :key="kind" :aria-pressed="(params.referenceTaskType ?? 'auto') === kind"
         @click="composer.patchParams({ referenceTaskType: kind })">{{ t('param.' + kind) }}</button>
     </div>
@@ -65,7 +65,11 @@ const durationPercent = computed(() => (params.value.duration - DURATION_MIN) / 
       {{ t('param.' + params.referenceTaskType + 'Hint') }}
     </p>
   </div>
-  <div>
+  <div v-if="showVideoTask && ratios.length === 1" class="field-label mb-0">
+    {{ t('param.aspectRatio') }}
+    <span class="flex items-center gap-1 text-th-accent"><Icon name="expand" :size="16" />{{ t('param.autoRatio') }}</span>
+  </div>
+  <div v-else>
     <div class="field-label">{{ t('param.aspectRatio') }}</div>
     <div class="choices ratio" role="group" :aria-label="t('param.aspectRatio')">
       <button v-for="r in ratios" :key="r" :aria-pressed="params.ratio === r" @click="composer.patchParams({ ratio: r })">
@@ -78,7 +82,7 @@ const durationPercent = computed(() => (params.value.duration - DURATION_MIN) / 
       </button>
     </div>
   </div>
-  <div>
+  <div :class="{ 'inline-control': showVideoTask }">
     <div class="field-label">{{ t('param.resolution') }}</div>
     <div class="choices" role="group" :aria-label="t('param.resolution')">
       <button v-for="r in resolutions" :key="r" :aria-pressed="params.resolution === r" @click="composer.patchParams({ resolution: r })">{{ r }}</button>
@@ -152,6 +156,12 @@ const durationPercent = computed(() => (params.value.duration - DURATION_MIN) / 
 input[type=range] { display: block; width: 100%; height: 18px; cursor: pointer; appearance: none; background: linear-gradient(to right, var(--th-accent) var(--fill), #414144 var(--fill)) center / 100% 4px no-repeat; }
 input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 100%; background: #efd29e; box-shadow: 0 0 0 4px #e9ca9014; }
 details[open] summary > svg:last-child { transform: rotate(180deg); }
+@media (min-width: 961px) {
+  .inline-control { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; }
+  .inline-control .field-label { margin-bottom: 0; }
+  .video-task .segments button { flex: auto; font-size: 12px; }
+  .video-task p { grid-column: 1 / -1; }
+}
 @media(max-width: 425px), (max-height: 820px) {
   .ratio { gap: 4px; }
   .ratio button { min-height: 48px; gap: 2px; }

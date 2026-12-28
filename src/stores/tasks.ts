@@ -5,6 +5,7 @@ import { generateId } from '@/lib/id'
 import { paramsForInput } from '@/config/models'
 import { normalizeWatermark, providerWatermark } from '@/lib/watermark'
 import { validateTask } from '@/lib/validate'
+import { isVideoSource, videoProviderChanged } from '@/lib/referenceVideo'
 import { dataUrlToBlob } from '@/lib/blob'
 import {
   deleteBlob,
@@ -12,6 +13,7 @@ import {
   deleteAsset,
   deleteTask as dbDeleteTask,
   getAsset,
+  getAssets,
   getAllTasks,
   getBlob,
   getCover,
@@ -52,14 +54,14 @@ export const useTasksStore = defineStore('tasks', () => {
     replaceTask(next)
   }
 
-  function notifyStorageError(error: unknown) {
+  function notifyStorageError(error: unknown, task?: VideoTask) {
     if (!(error instanceof StorageError)) return
     const now = Date.now()
     if (now - lastStorageToastAt < 3000) return
     lastStorageToastAt = now
     const key = error.kind === 'quota' ? 'toast.storageQuota' : 'toast.storageUnavailable'
     toast.show(tr(key), 'error', 7000)
-    log.error('task', tr(key), error.message)
+    log.error('task', tr(key), error.message, task?.id, task?.createdAt)
   }
 
   function getProfile(task: VideoTask) {
@@ -131,7 +133,7 @@ export const useTasksStore = defineStore('tasks', () => {
       await putTask(task)
     } catch (error) {
       tasks.value = tasks.value.filter((item) => item.id !== task.id)
-      notifyStorageError(error)
+      notifyStorageError(error, task)
       const message = tr('error.persistFailed', { msg: errorMessage(error) })
       return { ok: false, error: message }
     }
@@ -156,13 +158,31 @@ export const useTasksStore = defineStore('tasks', () => {
     try {
       await putTask(cancelled)
     } catch (error) {
-      notifyStorageError(error)
+      notifyStorageError(error, cancelled)
     }
   }
 
-  async function retryTask(taskId: string) {
+  async function retryTask(taskId: string): Promise<{ ok: true } | { ok: false; error: string }> {
     const task = findTask(taskId)
-    if (!task) return
+    if (!task) return { ok: false, error: tr('error.retrySource') }
+    // 先检查视频去向和来源，拦截重试时保留原任务状态和错误信息。
+    if (task.assetIds.length) {
+      try {
+        const assets = await getAssets(task.assetIds)
+        const profile = getProfile(task)
+        if (findTask(taskId) !== task || (profile.kind === 'seedance' && assets.length !== task.assetIds.length)) {
+          return { ok: false, error: tr('error.retrySource') }
+        }
+        if (videoProviderChanged(task, profile, assets)) {
+          return { ok: false, error: tr('error.videoProviderChanged') }
+        }
+        if (profile.kind === 'seedance' && assets.some(a => a.role === 'referenceVideo' && !isVideoSource(a.sourceUrl))) {
+          return { ok: false, error: tr('error.retryVideo') }
+        }
+      } catch {
+        return { ok: false, error: tr('toast.storageUnavailable') }
+      }
+    }
     runner.reset(taskId)
     const retried: VideoTask = {
       ...task,
@@ -175,15 +195,17 @@ export const useTasksStore = defineStore('tasks', () => {
       progress: undefined,
       finishedAt: null,
       elapsed: null,
-      createdAt: Date.now(),
+      // 重试复用任务 ID，即使时钟精度不足也要区分前后两次提交。
+      createdAt: Math.max(Date.now(), task.createdAt + 1),
     }
     try {
       await putTask(retried)
     } catch (error) {
-      notifyStorageError(error)
+      notifyStorageError(error, retried)
     }
     replaceTask(retried)
     void runner.execute(taskId)
+    return { ok: true }
   }
 
   async function removeTask(taskId: string) {
@@ -295,7 +317,7 @@ export const useTasksStore = defineStore('tasks', () => {
         setTimeout(() => void runner.resumePolling(task.id), 0)
       } else if (task.status === 'running' || task.status === 'queued') {
         const error = tr('error.submitInterrupted')
-        log.error('submit', error, undefined, task.id)
+        log.error('submit', error, undefined, task.id, task.createdAt)
         await updateTask(task.id, {
           status: 'failed',
           error,

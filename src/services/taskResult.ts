@@ -65,7 +65,7 @@ export async function saveTaskResult(options: SaveTaskResultOptions): Promise<Sa
       covers.push({ id: coverImageId, dataUrl: await captureCover(videoBlob) })
     } catch (error) {
       coverImageId = undefined
-      log.warn('poll', 'Video cover capture failed', error instanceof Error ? error.message : String(error), task.id)
+      log.warn('poll', 'Video cover capture failed', error instanceof Error ? error.message : String(error), task.id, task.createdAt)
     }
   }
 

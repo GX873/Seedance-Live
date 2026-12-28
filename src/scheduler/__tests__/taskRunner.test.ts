@@ -44,6 +44,14 @@ describe('task runner', () => {
     expect(state.task.status).toBe('succeeded')
   })
 
+  it('does not send video references to a fallback profile at dispatch', async () => {
+    const state = createState(makeTask({ status: 'queued', providerId: 'removed', assetIds: ['clip'] }))
+    mocks.getAssets.mockResolvedValueOnce([{ id: 'clip', role: 'referenceVideo', sourceUrl: 'asset://clip' }])
+    await state.runner.execute('task-1')
+    expect(mocks.provider.submit).not.toHaveBeenCalled()
+    expect(state.task).toMatchObject({ status: 'failed', error: 'error.videoProviderChanged' })
+  })
+
   it('does not resubmit a network failure without remote id', async () => {
     const state = createState(makeTask({ status: 'queued' }))
     mocks.provider.submit.mockRejectedValue(new HttpError('offline', 'network'))
@@ -74,16 +82,16 @@ describe('task runner', () => {
     const reason = 'invalid image ratio, should be in [0.400, 2.500], ratio: 0.3904'
     mocks.provider.poll.mockResolvedValue({ status, error: reason, details: { quota_refunded: true } })
     await state.runner.resumePolling('task-1')
-    expect(mocks.provider.poll.mock.calls[0][4]).toBe('task-1')
+    expect(mocks.provider.poll.mock.calls[0].slice(4)).toEqual(['task-1', state.task.createdAt])
     expect(state.task).toMatchObject({ status, remoteStatus: status, error: reason, errorDetails: { quota_refunded: true } })
-    expect(log.error).toHaveBeenCalledExactlyOnceWith('poll', reason, { status }, 'task-1')
+    expect(log.error).toHaveBeenCalledExactlyOnceWith('poll', reason, { status }, 'task-1', state.task.createdAt)
   })
 
   it('removes echoed credentials and prompt from the failure message', async () => {
     const state = createState(makeTask({ remoteTaskId: 'remote-1', prompt: 'a sunset on the beach' }))
     mocks.provider.poll.mockResolvedValue({ status: 'failed', error: 'rejected a sunset on the beach at key' })
     await state.runner.resumePolling('task-1')
-    expect(log.error).toHaveBeenCalledWith('poll', 'rejected *** at ***', { status: 'failed' }, 'task-1')
+    expect(log.error).toHaveBeenCalledWith('poll', 'rejected *** at ***', { status: 'failed' }, 'task-1', state.task.createdAt)
   })
 
   it('does not count remote cancellation as a generation failure', async () => {
@@ -94,13 +102,23 @@ describe('task runner', () => {
     expect(log.error).not.toHaveBeenCalled()
   })
 
+  it('links download warnings without exposing the signed fallback URL', async () => {
+    const state = createState(makeTask({ remoteTaskId: 'remote-1' }))
+    const videoUrl = 'https://example.invalid/video.mp4?token=private-value'
+    mocks.provider.poll.mockResolvedValue({ status: 'succeeded', videoUrl })
+    mocks.saveTaskResult.mockResolvedValueOnce({ task: { ...state.task, status: 'succeeded', videoUrl }, videoDownloaded: false })
+    await state.runner.resumePolling('task-1')
+    expect(state.task.videoUrl).toBe(videoUrl)
+    expect(log.warn).toHaveBeenCalledExactlyOnceWith('poll', 'log.videoDownloadFailed', undefined, 'task-1', state.task.createdAt)
+  })
+
   it('distinguishes a local save error from remote generation failure', async () => {
     const state = createState(makeTask({ remoteTaskId: 'remote-1' }))
     mocks.provider.poll.mockResolvedValue({ status: 'succeeded', videoUrl: 'video-url' })
     mocks.saveTaskResult.mockRejectedValueOnce(new Error('save failed'))
     await state.runner.resumePolling('task-1')
     expect(state.task).toMatchObject({ status: 'failed', remoteStatus: 'succeeded', error: 'save failed' })
-    expect(log.error).toHaveBeenCalledWith('task', 'log.saveFailed', undefined, 'task-1')
+    expect(log.error).toHaveBeenCalledWith('task', 'log.saveFailed', undefined, 'task-1', state.task.createdAt)
   })
 
   it('logs polling timeout and exhausted recovery attempts', async () => {
@@ -111,12 +129,12 @@ describe('task runner', () => {
       const pending = state.runner.resumePolling('task-1')
       await vi.advanceTimersByTimeAsync((POLL_MAX_DURATION_SEC + 1) * 1000)
       await pending
-      expect(log.error).toHaveBeenCalledWith('poll', 'error.timeout', undefined, 'task-1')
+      expect(log.error).toHaveBeenCalledWith('poll', 'error.timeout', undefined, 'task-1', state.task.createdAt)
       const disconnected = createState(makeTask({ remoteTaskId: 'remote-1' }))
       mocks.provider.poll.mockRejectedValue(new HttpError('offline', 'network'))
       await disconnected.runner.resumePolling('task-1')
       await vi.advanceTimersByTimeAsync(RECOVER_MAX_ATTEMPTS * RECOVER_DELAY_MS)
-      expect(log.error).toHaveBeenCalledWith('poll', 'error.recoverExhausted', undefined, 'task-1')
+      expect(log.error).toHaveBeenCalledWith('poll', 'error.recoverExhausted', undefined, 'task-1', disconnected.task.createdAt)
       expect(disconnected.task.status).toBe('failed')
     } finally {
       vi.useRealTimers()
@@ -147,7 +165,9 @@ describe('task runner', () => {
     await state.runner.resumePolling('task-1')
     await vi.advanceTimersByTimeAsync(10_000)
 
-    expect(mocks.provider.poll.mock.calls.map((call) => call[1])).toEqual(['remote-1', 'remote-1'])
+    expect(mocks.provider.poll.mock.calls.map((call) => [call[1], call[4], call[5]])).toEqual([
+      ['remote-1', 'task-1', state.task.createdAt], ['remote-1', 'task-1', state.task.createdAt],
+    ])
     vi.useRealTimers()
   })
 

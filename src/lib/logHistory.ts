@@ -11,12 +11,18 @@ export interface Diagnostic {
   category: LogCategory
   message: string
   taskId?: string
+  submittedAt?: number
   status?: 'failed' | 'expired'
 }
 
 interface History {
   seeded: boolean
   entries: Diagnostic[]
+}
+
+// 超出 Date 可表示范围的整数会导致分组时间格式化失败。
+function validTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 8.64e15
 }
 
 // HTTP 错误可能把整份响应、甚至另一层 JSON 放进 message。只提取错误码和原因。
@@ -37,8 +43,9 @@ function errorText(text: string, depth = 0): string {
 }
 
 // 预览 dataText 仍可能包含原始素材片段。持久化时不复制 data、请求头或响应对象。
-export function diagnostic(entry: Pick<LogEntry, 'ts' | 'level' | 'category' | 'message' | 'taskId' | 'data'>): Diagnostic {
-  const { ts, level, category, taskId, data } = entry
+export function diagnostic(entry: Pick<LogEntry, 'ts' | 'level' | 'category' | 'message' | 'taskId' | 'submittedAt' | 'data'>): Diagnostic {
+  const { ts, level, category, data } = entry
+  const taskId = entry.taskId && /^[\w-]{1,80}$/.test(entry.taskId) ? entry.taskId : undefined
   const status = data && typeof data === 'object' && 'status' in data ? data.status : undefined
   const message = errorText(entry.message.slice(0, 4096))
     .replace(/(?:https?|asset|blob):\/\/[^\s"'<>]+|data:[^\s"'<>]+/gi, '***')
@@ -47,7 +54,7 @@ export function diagnostic(entry: Pick<LogEntry, 'ts' | 'level' | 'category' | '
     .slice(0, MAX_MESSAGE)
   return {
     ts, level: level === 'warn' ? 'warn' : 'error', category, message,
-    taskId: taskId && /^[\w-]{1,80}$/.test(taskId) ? taskId : undefined,
+    taskId, submittedAt: taskId && validTimestamp(entry.submittedAt) ? entry.submittedAt : undefined,
     status: status === 'failed' || status === 'expired' ? status : undefined,
   }
 }
@@ -57,12 +64,15 @@ export function readHistory(): History {
   if (!raw) return { seeded: false, entries: [] }
   const history: History = JSON.parse(raw)
   if (!Array.isArray(history?.entries)) throw new Error('Invalid log history')
-  const entries = history.entries.slice(0, HISTORY_LIMIT).filter(e => e && Number.isFinite(e.ts)
+  const entries = history.entries.slice(0, HISTORY_LIMIT).filter(e => e && validTimestamp(e.ts)
     && (e.level === 'warn' || e.level === 'error') && categories.includes(e.category)
     && typeof e.message === 'string' && e.message.length <= MAX_MESSAGE
     && (e.taskId === undefined || (typeof e.taskId === 'string' && /^[\w-]{1,80}$/.test(e.taskId)))
     && (e.status === undefined || e.status === 'failed' || e.status === 'expired'))
-    .map(({ ts, level, category, message, taskId, status }) => ({ ts, level, category, message, taskId, status }))
+    .map(({ ts, level, category, message, taskId, submittedAt, status }) => ({
+      ts, level, category, message, taskId, status,
+      submittedAt: taskId && validTimestamp(submittedAt) ? submittedAt : undefined,
+    }))
   return { seeded: history.seeded === true, entries }
 }
 

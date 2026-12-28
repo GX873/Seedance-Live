@@ -84,7 +84,7 @@ describe('video submission logs', () => {
     const requests = entries.filter(isSubmitRequest)
     expect(requests).toHaveLength(1)
     expect(requests[0]).toMatchObject({
-      taskId: ctx.task.id, level: 'info', abbreviated: true,
+      taskId: ctx.task.id, submittedAt: ctx.task.createdAt, level: 'info', abbreviated: true,
       data: { method: 'POST', headers: { Authorization: 'Bearer ***' }, body: sent },
     })
     expect(requests[0].data.body).toMatchObject({ model: 'ep-pinned', watermark: false })
@@ -110,6 +110,42 @@ describe('video submission logs', () => {
       content: [{ type: 'text' }, { role: 'reference_video', video_url: { url: video.sourceUrl } },
         { role: 'reference_image' }, { role: 'reference_audio', audio_url: { url: audio.sourceUrl } }],
     })
+  })
+
+  it('sends signed videos intact in order but masks query credentials in log copies', async () => {
+    const sourceUrl = 'https://cdn.example.invalid/f.MOV?part=2&X-Tos-Signature=private-a%2Bb&X-Tos-Security-Token=private-b&sig=private-c&X-Tos-Credential=private-d'
+    const localAudio = { ...audio, sourceUrl: undefined, blobId: 'local-audio', mime: 'audio/wav' }
+    await putBlob({ id: localAudio.blobId, mime: localAudio.mime, buffer: new Uint8Array([1]).buffer })
+    const ctx = context([{ ...video, id: 'signed', sourceUrl }, localAudio, video])
+    ctx.task.params.referenceTaskType = 'extend'
+    await seedanceProvider.submit(ctx)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const sent = JSON.parse(fetchMock.mock.calls[0][1]!.body as string)
+    expect(sent.content).toEqual([
+      { type: 'text', text: expect.stringContaining('视频1、音频1、视频2') },
+      { type: 'video_url', role: 'reference_video', video_url: { url: sourceUrl } },
+      { type: 'audio_url', role: 'reference_audio', audio_url: { url: 'data:audio/wav;base64,AQ==' } },
+      { type: 'video_url', role: 'reference_video', video_url: { url: video.sourceUrl } },
+    ])
+    expect(sent.omni_reference_task_type).toBe('extend')
+    const { entries } = useLogsStore()
+    expect(JSON.stringify(entries) + JSON.stringify(exportEntries(entries)) + consoleText()).not.toContain('private-')
+    expect(entries.find(isSubmitRequest)!.dataText).toContain('f.MOV?part=2&X-Tos-Signature=***')
+  })
+
+  it('never falls back to video Base64 on Ark, but still encodes files for custom templates', async () => {
+    const local = { ...video, sourceUrl: undefined, blobId: 'local-video', mime: 'video/mp4' }
+    await putBlob({ id: local.blobId, mime: local.mime, buffer: new Uint8Array([1]).buffer })
+    for (const sourceUrl of [undefined, 'data:video/mp4;base64,AQ==', 'asset://', 'blob:video']) {
+      await expect(seedanceProvider.submit(context([{ ...local, sourceUrl }]))).rejects.toThrow('公网链接')
+    }
+    await expect(seedanceProvider.submit({ ...context([video]), assets: [] })).rejects.toThrow('不可用')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(useLogsStore().entries.filter(isSubmitRequest)).toHaveLength(0)
+    const custom = context([local], createDefaultCustomProfile())
+    custom.profile.custom!.submitBody = '{"clips":{{referenceVideos}}}'
+    await customProvider.submit(custom)
+    expect(JSON.parse(fetchMock.mock.calls[0][1]!.body as string)).toEqual({ clips: ['data:video/mp4;base64,AQ=='] })
   })
 
   it('blocks unreadable local images without dimensions before making any request', async () => {
@@ -165,6 +201,27 @@ describe('video submission logs', () => {
     const entries = useLogsStore().entries
     expect(entries.find(isSubmitRequest)!.data.body).toBe(body)
     expect(JSON.stringify(entries) + consoleText()).not.toContain(key)
+  })
+
+  it.each(['seedance', 'custom'])('links every %s request, response, and status log to one submission', async kind => {
+    const custom = kind === 'custom'
+    const provider = custom ? customProvider : seedanceProvider
+    const ctx = context([], custom ? createDefaultCustomProfile() : createDefaultSeedanceProfile())
+    const { task, profile, signal } = ctx
+    task.createdAt = 123456
+    const { remoteTaskId } = await provider.submit(ctx)
+    const url = 'https://example.invalid/final.mp4?token=private-value'
+    fetchMock.mockResolvedValueOnce(Response.json(custom
+      ? { status: 'success', data: { output: url } }
+      : { status: 'succeeded', content: { video_url: url } }))
+    const result = await provider.poll(profile, remoteTaskId, signal, undefined, task.id, task.createdAt)
+    expect(result.videoUrl).toBe(url)
+    const { entries } = useLogsStore()
+    expect(entries.filter(e => e.category === 'poll' && e.level === 'info')).toHaveLength(custom ? 2 : 1)
+    expect(entries.some(isSubmitRequest)).toBe(true)
+    expect(entries.every(e => e.taskId === task.id && e.submittedAt === task.createdAt)).toBe(true)
+    expect(JSON.stringify(exportEntries(entries))).not.toContain('private-value')
+    expect(fetchMock.mock.calls[0][1]?.body).not.toContain('submittedAt')
   })
 
   it('respects the verbose opt-out and never mirrors media to the console', async () => {

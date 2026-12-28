@@ -42,6 +42,18 @@ describe('validateTask', () => {
     expect(errors.some((e) => e.includes('不能同时使用'))).toBe(true)
   })
 
+  it('仅官方接口拦截本地视频及无效引用，远程视频时长未知不误判', () => {
+    const local = asset({ role: 'referenceVideo', kind: 'video', mime: 'video/mp4' })
+    const inline = { ...local, sourceUrl: 'data:video/mp4;base64,AA==' }
+    expect(validateAssets([local, inline])).toEqual([expect.stringContaining('公网链接')])
+    expect(validateAssets([local], defaultParams().model, 'custom')).toEqual([])
+    const large = { ...local, size: 50 * 1024 * 1024 }
+    expect(validateAssets([large], SEEDANCE_25)).toEqual([expect.stringContaining('公网链接')])
+    expect(validateAssets([large], SEEDANCE_25, 'custom')).toEqual([expect.stringContaining('64 MB')])
+    const params = { ...defaultParams(SEEDANCE_25), duration: -1, ratio: 'adaptive', referenceTaskType: 'edit' } as const
+    expect(validateTask(params, 'x', [{ ...local, blobId: '', sourceUrl: 'asset://clip-01' }])).toEqual([])
+  })
+
   it('fast 模型不支持 1080p', () => {
     const params: VideoParams = { ...defaultParams('doubao-seedance-2.0-fast'), resolution: '1080p' }
     const errors = validateTask(params, 'x', [])
@@ -67,7 +79,7 @@ describe('validateTask', () => {
 
 describe('Seedance 2.5', () => {
   const params = defaultParams(SEEDANCE_25)
-  const video = asset({ role: 'referenceVideo', kind: 'video', durationMs: 3000 })
+  const video = asset({ role: 'referenceVideo', kind: 'video', blobId: '', sourceUrl: 'asset://video-1', durationMs: 3000 })
   const audio = asset({ role: 'referenceAudio', kind: 'audio', durationMs: 3000 })
   const image = asset({})
 
@@ -110,7 +122,7 @@ describe('Seedance 2.5', () => {
     const remote = { ...video, sourceUrl: 'https://cdn.example.com/v.mp4' }
     expect(validateAssets([{ ...remote, size: 200 * mb }], SEEDANCE_25)).toEqual([])
     expect(validateAssets([{ ...remote, size: 200 * mb + 1 }], SEEDANCE_25)).toHaveLength(1)
-    expect(validateAssets([{ ...video, size: 48 * mb }], SEEDANCE_25)[0]).toContain('64 MB')
+    expect(validateAssets(Array(2).fill({ ...image, size: 24 * mb }), SEEDANCE_25)[0]).toContain('64 MB')
     expect(validateAssets([{ ...image, size: 30 * mb }], SEEDANCE_25)).toHaveLength(1)
     expect(validateAssets([{ ...audio, size: 15 * mb + 1 }], SEEDANCE_25)).toHaveLength(1)
   })

@@ -89,7 +89,7 @@ export const customProvider: VideoProvider = {
     const arrays = await resolveAssetArrays(assets)
 
     if (arrays.images.length > 0 && !/\{\{\s*(images|firstFrameImages|lastFrameImages|referenceImages)\s*\}\}/.test(tpl.submitBody)) {
-      log.warn('submit', t('log.imagesNotReferenced', { n: arrays.images.length }), undefined, task.id)
+      log.warn('submit', t('log.imagesNotReferenced', { n: arrays.images.length }), undefined, task.id, task.createdAt)
     }
 
     const vars = buildVars(ctx, arrays)
@@ -107,14 +107,15 @@ export const customProvider: VideoProvider = {
       logCategory: 'submit',
       redactApiKey: profile.apiKey,
       taskId: task.id,
+      submittedAt: task.createdAt,
     })
 
     const taskId = getByPath(res, tpl.taskIdPath)
     if (typeof taskId !== 'string' || !taskId) {
-      log.error('submit', t('error.noTaskIdInResponse'), { path: tpl.taskIdPath, response: redactJson(res, profile.apiKey) }, task.id)
+      log.error('submit', t('error.noTaskIdInResponse'), { path: tpl.taskIdPath, response: redactJson(res, profile.apiKey) }, task.id, task.createdAt)
       throw new Error(t('error.noTaskIdInResponse'))
     }
-    log.info('submit', t('log.enqueuedLocal', { id: taskId }), undefined, task.id)
+    log.info('submit', t('log.enqueuedLocal', { id: taskId }), undefined, task.id, task.createdAt)
     await ctx.onEnqueued(taskId)
     return { remoteTaskId: taskId }
   },
@@ -125,6 +126,7 @@ export const customProvider: VideoProvider = {
     signal: AbortSignal,
     proxy?: ProxyConfig,
     taskId?: string,
+    submittedAt?: number,
   ): Promise<PollResult> {
     const { t } = useI18nStore()
     const tpl = profile.custom as CustomTemplate | undefined
@@ -147,22 +149,23 @@ export const customProvider: VideoProvider = {
       proxy,
       logCategory: 'poll',
       taskId,
+      submittedAt,
       redactApiKey: profile.apiKey,
       retry: { retries: 2 },
     })
 
-    log.debug('poll', t('log.rawPollResponse'), redactJson(res, profile.apiKey), taskId)
+    log.debug('poll', t('log.rawPollResponse'), redactJson(res, profile.apiKey), taskId, submittedAt)
 
     const statusRaw = getByPath(res, tpl.statusPath)
     const status = String(statusRaw ?? '').toLowerCase()
-    log.info('poll', t('log.statusExtract', { path: tpl.statusPath, raw: JSON.stringify(statusRaw), status }))
+    log.info('poll', t('log.statusExtract', { path: tpl.statusPath, raw: JSON.stringify(statusRaw), status }), undefined, taskId, submittedAt)
     if (tpl.successValues.some((v) => v.toLowerCase() === status)) {
       const videoUrl = getByPath(res, tpl.videoUrlPath)
       if (typeof videoUrl !== 'string' || !videoUrl) {
         return { status: 'failed', error: t('error.noVideoUrl') }
       }
       const lastFrameUrl = tpl.lastFrameUrlPath ? (getByPath(res, tpl.lastFrameUrlPath) as string | undefined) : undefined
-      log.info('poll', t('log.successVideoUrl', { url: videoUrl.slice(0, 80) }), undefined)
+      log.info('poll', t('log.successVideoUrl', { url: redactText(videoUrl, profile.apiKey).slice(0, 80) }), undefined, taskId, submittedAt)
       return { status: 'succeeded', videoUrl, lastFrameUrl }
     }
     if (tpl.failureValues.some((v) => v.toLowerCase() === status)) {
