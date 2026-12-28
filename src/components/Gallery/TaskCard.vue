@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { VideoTask } from '@/types'
 import { useTicker } from '@/composables/useTicker'
+import { imageRatioHint } from '@/lib/seedanceImage'
 import { useTaskMedia } from '@/composables/useTaskItem'
 import { useI18nStore } from '@/stores/i18n'
 import { MODEL_META } from '@/config/models'
@@ -52,7 +53,7 @@ const estimatedProgress = computed(() => {
         <span class="line-clamp-2 leading-6" :title="task.prompt">{{ task.prompt || t('gallery.detail') }}</span>
       </button>
       <div v-if="task.error" class="text-[13px] text-th-error">
-        <p class="line-clamp-2">{{ task.error }}</p>
+        <p class="line-clamp-2">{{ imageRatioHint(task) ?? task.error }}</p>
         <span v-if="task.errorDetails?.quota_refunded" class="text-th-text-secondary">{{ t('gallery.refunded') }}</span>
       </div>
       <TaskActions :task="task" :video-url="videoUrl" class="mt-auto pt-1" />

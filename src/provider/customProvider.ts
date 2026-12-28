@@ -4,7 +4,7 @@ import { httpFetch } from '@/net/httpClient'
 import { getByPath } from '@/lib/path'
 import { renderTemplate, type TemplateVars } from '@/lib/template'
 import { resolveAssetForApi } from '@/lib/asset'
-import { log, redactJson } from '@/lib/logger'
+import { log, redactJson, redactText } from '@/lib/logger'
 import { useI18nStore } from '@/stores/i18n'
 import type { PollResult, SubmitContext, VideoProvider } from './types'
 
@@ -124,6 +124,7 @@ export const customProvider: VideoProvider = {
     remoteTaskId: string,
     signal: AbortSignal,
     proxy?: ProxyConfig,
+    taskId?: string,
   ): Promise<PollResult> {
     const { t } = useI18nStore()
     const tpl = profile.custom as CustomTemplate | undefined
@@ -145,11 +146,12 @@ export const customProvider: VideoProvider = {
       signal,
       proxy,
       logCategory: 'poll',
+      taskId,
       redactApiKey: profile.apiKey,
       retry: { retries: 2 },
     })
 
-    log.debug('poll', t('log.rawPollResponse'), redactJson(res, profile.apiKey))
+    log.debug('poll', t('log.rawPollResponse'), redactJson(res, profile.apiKey), taskId)
 
     const statusRaw = getByPath(res, tpl.statusPath)
     const status = String(statusRaw ?? '').toLowerCase()
@@ -157,7 +159,6 @@ export const customProvider: VideoProvider = {
     if (tpl.successValues.some((v) => v.toLowerCase() === status)) {
       const videoUrl = getByPath(res, tpl.videoUrlPath)
       if (typeof videoUrl !== 'string' || !videoUrl) {
-        log.error('poll', t('error.noVideoUrl'), { path: tpl.videoUrlPath, response: res })
         return { status: 'failed', error: t('error.noVideoUrl') }
       }
       const lastFrameUrl = tpl.lastFrameUrlPath ? (getByPath(res, tpl.lastFrameUrlPath) as string | undefined) : undefined
@@ -165,7 +166,8 @@ export const customProvider: VideoProvider = {
       return { status: 'succeeded', videoUrl, lastFrameUrl }
     }
     if (tpl.failureValues.some((v) => v.toLowerCase() === status)) {
-      const errMsg = tpl.errorPath ? (getByPath(res, tpl.errorPath) as string | undefined) : undefined
+      const reason = tpl.errorPath ? getByPath(res, tpl.errorPath) : undefined
+      const errMsg = typeof reason === 'string' && reason ? redactText(reason, profile.apiKey) : t('error.genFailed', { status })
       const details: Record<string, unknown> = {}
       const raw = res as Record<string, unknown>
       if (raw.quota_refunded != null) details.quota_refunded = raw.quota_refunded
@@ -173,9 +175,8 @@ export const customProvider: VideoProvider = {
       if (raw.created_at) details.created_at = raw.created_at
       if (raw.updated_at) details.updated_at = raw.updated_at
       if (raw.status) details.remote_status = raw.status
-      if (raw.error != null) details.error = raw.error
-      log.warn('poll', t('log.taskFailedStatus', { status }), { error: errMsg, response: JSON.stringify(res) })
-      return { status: 'failed', error: errMsg || t('error.genFailed', { status }), details: Object.keys(details).length > 0 ? details : undefined }
+      if (raw.error != null) details.error = redactJson(raw.error, profile.apiKey)
+      return { status: 'failed', error: errMsg, details: Object.keys(details).length > 0 ? details : undefined }
     }
     const progressRaw = tpl.progressPath ? getByPath(res, tpl.progressPath) : undefined
     return { status: 'running', progress: parseProgress(progressRaw) }

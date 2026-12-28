@@ -2,7 +2,7 @@ import type { ProviderProfile, ProxyConfig } from '@/types'
 import { httpFetch, buildApiUrl } from '@/net/httpClient'
 import { MODEL_META, SEEDANCE_25_MAX_REQUEST_BYTES } from '@/config/models'
 import { buildSeedancePayload } from './seedancePayload'
-import { log, redactJson } from '@/lib/logger'
+import { log, redactJson, redactText } from '@/lib/logger'
 import { useI18nStore } from '@/stores/i18n'
 import type { PollResult, SubmitContext, VideoProvider } from './types'
 
@@ -78,6 +78,7 @@ export const seedanceProvider: VideoProvider = {
     remoteTaskId: string,
     signal: AbortSignal,
     proxy?: ProxyConfig,
+    taskId?: string,
   ): Promise<PollResult> {
     const { t } = useI18nStore()
     const url = buildApiUrl(profile.baseUrl, `/contents/generations/tasks/${encodeURIComponent(remoteTaskId)}`)
@@ -88,16 +89,16 @@ export const seedanceProvider: VideoProvider = {
       signal,
       proxy,
       logCategory: 'poll',
+      taskId,
       redactApiKey: profile.apiKey,
       retry: { retries: 2 },
     })
-    log.debug('poll', t('log.rawPollResponse'), redactJson(res, profile.apiKey))
+    log.debug('poll', t('log.rawPollResponse'), redactJson(res, profile.apiKey), taskId)
     const task = parseTask(res)
     const status = (task.status ?? '').toLowerCase()
     if (status === 'succeeded') {
       const videoUrl = task.content?.video_url
       if (!videoUrl) {
-        log.error('poll', t('error.noVideoUrl'), res)
         return { status: 'failed', error: t('error.noVideoUrl') }
       }
       log.info('poll', t('log.successVideoUrl', { url: videoUrl.slice(0, 80) }), undefined)
@@ -108,8 +109,8 @@ export const seedanceProvider: VideoProvider = {
       }
     }
     if (status === 'failed' || status === 'cancelled' || status === 'expired') {
-      log.warn('poll', t('log.taskStatus', { status }), { error: task.error?.message })
-      return { status: status as PollResult['status'], error: task.error?.message || t('error.genFailed', { status }) }
+      const message = task.error?.message
+      return { status, error: typeof message === 'string' && message ? redactText(message, profile.apiKey) : t('error.genFailed', { status }) }
     }
     // queued / running / 未知
     return { status: 'running' }

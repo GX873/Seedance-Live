@@ -1,9 +1,10 @@
-import type { AssetRole, SeedanceModel, StoredAsset, VideoParams } from '@/types'
+import type { AssetRole, ProviderProfile, SeedanceModel, StoredAsset, VideoParams } from '@/types'
+import { exceedsImageLimit, imagePadding } from './seedanceImage'
 import { DEFAULT_MODEL, MODEL_META, SEEDANCE_25_MAX_REQUEST_BYTES, needsAdaptiveRatio } from '@/config/models'
 import { DURATION_MIN, PROMPT_MAX } from '@/config/options'
 import { useI18nStore } from '@/stores/i18n'
 
-export function validateTask(params: VideoParams, prompt: string, assets: StoredAsset[]): string[] {
+export function validateTask(params: VideoParams, prompt: string, assets: StoredAsset[], provider: ProviderProfile['kind'] = 'seedance'): string[] {
   const { t } = useI18nStore()
   const errors: string[] = []
   const meta = MODEL_META[params.model]
@@ -11,7 +12,7 @@ export function validateTask(params: VideoParams, prompt: string, assets: Stored
 
   if (!p) errors.push(t('validate.promptEmpty'))
   if (p.length > PROMPT_MAX) errors.push(t('validate.promptTooLong', { n: PROMPT_MAX }))
-  errors.push(...validateAssets(assets, params.model))
+  errors.push(...validateAssets(assets, params.model, provider))
 
   if (!meta.resolutions.includes(params.resolution)) {
     errors.push(t('validate.modelResolution', { label: meta.label, res: params.resolution }))
@@ -35,7 +36,7 @@ export function validateTask(params: VideoParams, prompt: string, assets: Stored
   return errors
 }
 
-export function validateAssets(assets: StoredAsset[], model: SeedanceModel = DEFAULT_MODEL): string[] {
+export function validateAssets(assets: StoredAsset[], model: SeedanceModel = DEFAULT_MODEL, provider: ProviderProfile['kind'] = 'seedance'): string[] {
   const { t } = useI18nStore()
   const errors: string[] = []
   const { family, limits } = MODEL_META[model]
@@ -52,10 +53,17 @@ export function validateAssets(assets: StoredAsset[], model: SeedanceModel = DEF
   if (audios.length > limits.audios) errors.push(t('validate.audiosMax', { n: limits.audios }))
 
   const mb = 1024 * 1024
-  const oversizedImage = is25
-    ? assets.some(a => a.kind === 'image' && a.size >= 30 * mb)
-    : images.some(a => a.size > 30 * mb)
-  if (oversizedImage) errors.push(t('validate.imageSize'))
+  const allImages = assets.filter(a => a.kind === 'image')
+  if ((is25 ? allImages : images).some(a => exceedsImageLimit(a.size, is25))) errors.push(t('validate.imageSize'))
+  if (provider === 'seedance') {
+    for (const asset of allImages) {
+      const padding = imagePadding(asset)
+      if (padding?.error) {
+        const message = t(padding.error)
+        if (!errors.includes(message)) errors.push(message)
+      }
+    }
+  }
   if (videos.some(a => a.size > limits.videoMaxMB * mb)) errors.push(t('validate.videoSize', { n: limits.videoMaxMB }))
   if (audios.some(a => a.size > 15 * mb)) errors.push(t('validate.audioSize'))
   // 只估算本地素材，直传 URL 不计入 Base64 大小。

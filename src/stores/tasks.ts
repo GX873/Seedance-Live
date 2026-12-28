@@ -26,6 +26,7 @@ import { useI18nStore } from './i18n'
 import { useSettingsStore } from './settings'
 import { useComposerStore } from './composer'
 import { useToastStore } from './toast'
+import { useLogsStore } from './logs'
 
 export const useTasksStore = defineStore('tasks', () => {
   const tasks = ref<VideoTask[]>([])
@@ -104,7 +105,7 @@ export const useTasksStore = defineStore('tasks', () => {
     if (!profile.apiKey.trim()) return { ok: false, error: tr('error.apiKeyMissing') }
 
     const params = composer.renderParams
-    const errors = validateTask(params, composer.prompt, composer.assets)
+    const errors = validateTask(params, composer.prompt, composer.assets, profile.kind)
     if (errors.length) return { ok: false, error: errors[0] }
 
     const task: VideoTask = {
@@ -286,15 +287,18 @@ export const useTasksStore = defineStore('tasks', () => {
     all.sort((left, right) => right.createdAt - left.createdAt)
     tasks.value = all
     isInitialized.value = true
+    useLogsStore().restoreFailures(all)
 
     for (const task of all) {
       if (task.remoteTaskId && (task.status === 'running' || task.status === 'queued' || task.recoverable)) {
         if (task.status === 'queued') await updateTask(task.id, { status: 'running' })
         setTimeout(() => void runner.resumePolling(task.id), 0)
       } else if (task.status === 'running' || task.status === 'queued') {
+        const error = tr('error.submitInterrupted')
+        log.error('submit', error, undefined, task.id)
         await updateTask(task.id, {
           status: 'failed',
-          error: tr('error.submitInterrupted'),
+          error,
           recoverable: false,
           finishedAt: Date.now(),
         })

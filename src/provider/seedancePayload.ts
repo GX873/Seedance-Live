@@ -2,6 +2,8 @@ import { providerWatermark } from '@/lib/watermark'
 import type { AssetRole, StoredAsset, VideoParams } from '@/types'
 import { MODEL_META } from '@/config/models'
 import { resolveAssetForApi } from '@/lib/asset'
+import { imagePadding, prepareSeedanceImage } from '@/lib/seedanceImage'
+import { useI18nStore } from '@/stores/i18n'
 
 // 角色 → 火山 content 数组里的 role 字符串
 function roleToApiRole(role: AssetRole): string {
@@ -45,13 +47,19 @@ export async function buildSeedancePayload(
   const text = buildPromptText(prompt, assets)
   content.push({ type: 'text', text })
 
+  const is25 = MODEL_META[params.model]?.family === '2.5'
+  const prepareImage = (blob: Blob) => prepareSeedanceImage(blob, is25)
   for (const asset of assets) {
-    const url = await resolveAssetForApi(asset)
+    const isImage = asset.kind === 'image'
+    if (isImage && asset.sourceUrl) {
+      const padding = imagePadding(asset)
+      if (padding?.error) throw new Error(useI18nStore().t(padding.error))
+    }
+    const url = await resolveAssetForApi(asset, isImage ? prepareImage : undefined)
     const { type, field } = assetContentEntry(asset.role)
     content.push({ type, [field]: { url }, role: roleToApiRole(asset.role) })
   }
 
-  const is25 = MODEL_META[params.model]?.family === '2.5'
   const payload: Record<string, unknown> = {
     model: params.model,
     content,

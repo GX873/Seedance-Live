@@ -25,6 +25,6 @@ export interface PollResult {
 
 export interface VideoProvider {
   submit(ctx: SubmitContext): Promise<{ remoteTaskId: string }>
-  poll(profile: ProviderProfile, remoteTaskId: string, signal: AbortSignal, proxy?: ProxyConfig): Promise<PollResult>
+  poll(profile: ProviderProfile, remoteTaskId: string, signal: AbortSignal, proxy?: ProxyConfig, taskId?: string): Promise<PollResult>
   cancel?(profile: ProviderProfile, remoteTaskId: string, signal: AbortSignal, proxy?: ProxyConfig): Promise<void>
 }

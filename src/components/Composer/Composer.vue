@@ -6,6 +6,7 @@ import { useToastStore } from '@/stores/toast'
 import { useSettingsStore } from '@/stores/settings'
 import { useI18nStore } from '@/stores/i18n'
 import PromptArea from './PromptArea.vue'
+import { imagePadding } from '@/lib/seedanceImage'
 import { validateTask, validateAssets } from '@/lib/validate'
 import type { SeedanceModel } from '@/types'
 import { knownModel, MODEL_LIST } from '@/config/models'
@@ -20,7 +21,14 @@ const settings = useSettingsStore()
 const { t } = useI18nStore()
 
 // 素材类错误（数量/体积/时长/互斥等）伴随素材状态，实时展示
-const assetErrors = computed(() => validateAssets(composer.assets, composer.renderParams.model))
+const assetErrors = computed(() => validateAssets(composer.assets, composer.renderParams.model, settings.activeProfile.kind))
+const paddedImages = computed(() => {
+  if (settings.activeProfile.kind !== 'seedance') return []
+  return composer.assets.filter(asset => {
+    const padding = asset.kind === 'image' && imagePadding(asset)
+    return padding && !padding.error
+  })
+})
 // 点击生成时才计算的错误（含提示词为空、超长、params 类）
 const submitErrors = ref<string[]>([])
 
@@ -46,7 +54,7 @@ async function submit() {
   // 无提示词：弹 toast 警告 + 显示错误条，不提交
   if (isPromptEmpty.value) {
     toast.show(t('toast.promptEmpty'), 'error')
-    submitErrors.value = validateTask(composer.renderParams, composer.prompt, composer.assets)
+    submitErrors.value = validateTask(composer.renderParams, composer.prompt, composer.assets, settings.activeProfile.kind)
     return
   }
   if (!settings.activeProfile?.apiKey.trim()) {
@@ -54,7 +62,7 @@ async function submit() {
     return
   }
   // 点击生成时校验全部：有错误则显示且不提交
-  const errors = validateTask(composer.renderParams, composer.prompt, composer.assets)
+  const errors = validateTask(composer.renderParams, composer.prompt, composer.assets, settings.activeProfile.kind)
   if (errors.length) {
     submitErrors.value = errors
     return
@@ -110,6 +118,9 @@ defineExpose({ focusPrompt: () => prompt.value?.focus() })
         </button>
       </div>
       <AssetSlots ref="assets" :mode="composer.activeMode" />
+      <p v-if="paddedImages.length" role="status" class="text-xs text-th-accent mt-2" :title="paddedImages.map(a => a.name).join('\n')">
+        {{ t('asset.padding', { count: paddedImages.length }) }}
+      </p>
       <p v-if="otherAssets" class="text-xs text-th-warning mt-2">{{ t('asset.inOtherMode', { count: otherAssets }) }}</p>
     </div>
     <div class="prompt-wrap" @dragover.prevent @drop="assets?.dropFiles($event)">

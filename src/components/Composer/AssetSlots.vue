@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useComposerStore } from '@/stores/composer'
+import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useI18nStore } from '@/stores/i18n'
 import { ingestFile, fileMatchesRole } from '@/lib/asset'
@@ -12,6 +13,7 @@ import Icon from '@/components/common/Icon.vue'
 import Modal from '@/components/common/Modal.vue'
 
 const composer = useComposerStore()
+const settings = useSettingsStore()
 const limits = computed(() => composer.modelMeta.limits)
 const toast = useToastStore()
 const { t } = useI18nStore()
@@ -55,7 +57,7 @@ async function handleFiles(role: AssetRole, files: FileList | null, autoRole: bo
     }
 
     try {
-      const asset = await ingestFile(file, targetRole)
+      const asset = await ingestFile(file, targetRole, settings.activeProfile.kind)
       composer.addAsset(asset)
     } catch (err) {
       toast.show(t('toast.assetFailedDetailed', { name: file.name, msg: err instanceof Error ? err.message : String(err) }), 'error')
@@ -173,7 +175,7 @@ async function fillKeyframesInOrder(files: FileList) {
     else if (assetsOf('lastFrame').length === 0) targetRole = 'lastFrame'
     else break // 首尾帧都已填，停止
     try {
-      const asset = await ingestFile(file, targetRole)
+      const asset = await ingestFile(file, targetRole, settings.activeProfile.kind)
       composer.addAsset(asset)
     } catch (err) {
       toast.show(t('toast.assetFailedDetailed', { name: file.name, msg: err instanceof Error ? err.message : String(err) }), 'error')

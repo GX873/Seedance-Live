@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, shallowRef } from 'vue'
+import { diagnostic, HISTORY_LIMIT, readHistory, writeHistory, type Diagnostic } from '@/lib/logHistory'
+import type { VideoTask } from '@/types'
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 export type LogCategory = 'submit' | 'poll' | 'http' | 'task' | 'settings' | 'test' | 'ai'
@@ -21,7 +23,11 @@ export interface LogEntry {
 const MAX_ENTRIES = 500
 // 单次生成可内联数十 MB 的素材，除条数外也限制保留的字符总量。
 const MAX_DATA_CHARS = 96 * 1024 * 1024
-let seq = 1
+
+function restoredEntry({ status, ...entry }: Diagnostic, id: number): LogEntry {
+  const data = status ? { status } : undefined
+  return { ...entry, id, data, ...describeData(data) }
+}
 
 function describeData(data: unknown) {
   let dataText: string | undefined
@@ -52,8 +58,50 @@ export function exportEntries(entries: LogEntry[]) {
 }
 
 export const useLogsStore = defineStore('logs', () => {
-  const entries = shallowRef<LogEntry[]>([])
+  const storageFailed = ref(false)
   const isVerbose = ref(true)
+  let seq = 1
+  let pastId = -1
+  let restored = false
+
+  function load() {
+    try {
+      return readHistory()
+    } catch {
+      storageFailed.value = true
+      return { seeded: true, entries: [] }
+    }
+  }
+
+  function save(history: ReturnType<typeof readHistory>) {
+    try {
+      writeHistory(history)
+      storageFailed.value = false
+    } catch {
+      // 日志存储不可用时仍保留内存日志，不能再调用 logger。
+      storageFailed.value = true
+    }
+  }
+
+  // 历史记录分配递减的负 ID，异步加载任务时不改变已显示行的 ID 或顺序。
+  const entries = shallowRef<LogEntry[]>(load().entries.map(e => restoredEntry(e, pastId--)))
+
+  function restoreFailures(tasks: VideoTask[]) {
+    if (restored) return
+    restored = true
+    const history = load()
+    if (history.seeded) return
+    const failures = tasks.filter(task => (task.status === 'failed' || task.status === 'expired') && typeof task.error === 'string')
+      .sort((a, b) => (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt))
+      .slice(0, HISTORY_LIMIT - history.entries.length)
+      .map(task => diagnostic({
+        ts: task.finishedAt ?? task.createdAt, level: 'error', category: task.remoteTaskId ? 'poll' : 'submit',
+        message: task.prompt ? task.error!.replaceAll(task.prompt, '***') : task.error!,
+        taskId: task.id, data: { status: task.status },
+      }))
+    save({ seeded: true, entries: [...history.entries, ...failures] })
+    entries.value = [...entries.value, ...failures.map(e => restoredEntry(e, pastId--))].slice(0, MAX_ENTRIES)
+  }
 
   const unreadErrors = computed(() => entries.value.filter(e => e.level === 'error').length)
 
@@ -73,15 +121,23 @@ export const useLogsStore = defineStore('logs', () => {
       next.push(previous)
     }
     entries.value = next
+    if (level === 'warn' || level === 'error') {
+      // 追加前重新读取，避免把其他标签页已清除的旧日志写回来。
+      const history = load()
+      history.entries.unshift(diagnostic(entry))
+      save(history)
+    }
   }
 
   function clear() {
+    restored = true
     entries.value = []
+    save({ seeded: true, entries: [] })
   }
 
   function setVerbose(enabled: boolean) {
     isVerbose.value = enabled
   }
 
-  return { entries, isVerbose, unreadErrors, push, clear, setVerbose }
+  return { entries, isVerbose, unreadErrors, storageFailed, push, clear, setVerbose, restoreFailures }
 })

@@ -115,6 +115,17 @@ describe('Seedance 2.5', () => {
     expect(validateAssets([{ ...audio, size: 15 * mb + 1 }], SEEDANCE_25)).toHaveLength(1)
   })
 
+  it('本地图片可自动补边，不能补边的素材仅在 Seedance 下拦截', () => {
+    const wide = asset({ width: 2580, height: 1000 })
+    expect(validateTask(params, 'x', [wide])).toEqual([])
+    const oversized = asset({ width: 100, height: 20000 })
+    const remote = { ...wide, sourceUrl: 'https://cdn.example.com/x.png' }
+    expect(validateTask(params, 'x', [remote])[0]).toContain('远程图片')
+    expect(validateAssets([oversized, oversized], SEEDANCE_25)).toEqual([expect.stringContaining('补边后尺寸过大')])
+    expect(validateTask(params, 'x', [remote, oversized], 'custom')).toEqual([])
+    expect(validateAssets([{ ...video, width: 100, height: 20000 }], SEEDANCE_25)).toEqual([])
+  })
+
   it('首尾帧要求自适应画幅、首帧且不能混用参考素材', () => {
     const first = asset({ role: 'firstFrame' })
     const last = asset({ role: 'lastFrame' })

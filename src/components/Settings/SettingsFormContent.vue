@@ -109,6 +109,7 @@ async function testConnection() {
       timeoutSec: p.timeout,
       proxy: settings.proxy.enabled ? settings.proxy : undefined,
       logCategory: 'test',
+      redactApiKey: p.apiKey,
     })
     toast.show(t('toast.connSuccess'), 'success')
   } catch (err) {
@@ -149,6 +150,7 @@ async function testLlm() {
       timeoutSec: 30,
       proxy: settings.proxy.enabled ? settings.proxy : undefined,
       logCategory: 'ai',
+      redactApiKey: cfg.apiKey,
     })
     toast.show(t('toast.llmConnected'), 'success')
   } catch (err) {

@@ -26,6 +26,7 @@ export async function callLLM(
     signal: opts?.signal,
     proxy: opts?.proxy,
     logCategory: 'ai',
+    redactApiKey: cfg.apiKey,
   })
   const content = res.choices?.[0]?.message?.content
   if (typeof content !== 'string') throw new Error(useI18nStore().t('error.llmNoContent'))

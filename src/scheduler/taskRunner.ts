@@ -109,7 +109,7 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
     } catch (error) {
       if (controller.signal.aborted) return
       const currentTask = deps.getTask(taskId)
-      const message = errorMessage(error)
+      const message = errorMessage(error, initialTask, profile)
       if (isRecoverableError(error) && currentTask?.remoteTaskId) {
         await markRecoverable(taskId, message)
         scheduleRecover(taskId)
@@ -171,9 +171,11 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
       if (!currentTask || currentTask.status === 'cancelled' || !currentTask.remoteTaskId) return
       const elapsedMs = Date.now() - startedAt
       if (elapsedMs > POLL_MAX_DURATION_SEC * 1000) {
+        const error = tr('error.timeout', { n: Math.round(elapsedMs / 1000) })
+        log.error('poll', error, undefined, taskId)
         await deps.patchTask(taskId, {
           status: 'failed',
-          error: tr('error.timeout', { n: Math.round(elapsedMs / 1000) }),
+          error,
           recoverable: false,
           finishedAt: Date.now(),
           elapsed: Date.now() - currentTask.createdAt,
@@ -183,7 +185,7 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
       }
 
       try {
-        const result = await provider.poll(profile, currentTask.remoteTaskId, controller.signal, deps.getProxy())
+        const result = await provider.poll(profile, currentTask.remoteTaskId, controller.signal, deps.getProxy(), taskId)
         if (controller.signal.aborted) return
         recoverAttempts.delete(taskId)
         if (result.status === 'succeeded') {
@@ -208,11 +210,14 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
             deps.onSucceeded(saved.task)
           } catch (error) {
             if (controller.signal.aborted) return
+            const message = errorMessage(error, initialTask, profile)
+            log.error('task', tr('log.saveFailed', { msg: message }), undefined, taskId)
             deps.onStorageError(error)
             const failedTask: VideoTask = {
               ...latestTask,
               status: 'failed',
-              error: errorMessage(error),
+              remoteStatus: result.status,
+              error: message,
               recoverable: false,
               finishedAt: Date.now(),
               elapsed: Date.now() - latestTask.createdAt,
@@ -224,9 +229,13 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
           return
         }
         if (result.status === 'failed' || result.status === 'cancelled' || result.status === 'expired') {
+          const error = result.error ? errorMessage(result.error, currentTask, profile) : tr('error.genFailed', { status: result.status })
+          if (result.status === 'cancelled') log.info('poll', tr('log.pollCancelled'), undefined, taskId)
+          else log.error('poll', error, { status: result.status }, taskId)
           await deps.patchTask(taskId, {
             status: result.status,
-            error: result.error ?? tr('error.genFailed', { status: result.status }),
+            remoteStatus: result.status,
+            error,
             errorDetails: result.details,
             recoverable: false,
             finishedAt: Date.now(),
@@ -246,7 +255,7 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
         }
       } catch (error) {
         if (controller.signal.aborted) return
-        const message = errorMessage(error)
+        const message = errorMessage(error, initialTask, profile)
         if (isRecoverableError(error)) {
           await markRecoverable(taskId, message)
           scheduleRecover(taskId)
@@ -273,9 +282,11 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
     recoverAttempts.set(taskId, attempts)
     if (attempts > RECOVER_MAX_ATTEMPTS) {
       recoverAttempts.delete(taskId)
+      const error = tr('error.recoverExhausted')
+      log.error('poll', error, undefined, taskId)
       void deps.patchTask(taskId, {
         status: 'failed',
-        error: tr('error.recoverExhausted'),
+        error,
         recoverable: false,
         finishedAt: Date.now(),
       }).finally(() => cleanupTerminal(taskId))
@@ -320,6 +331,10 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+function errorMessage(error: unknown, task: VideoTask, profile: ProviderProfile): string {
+  let message = error instanceof Error ? error.message : String(error)
+  // 供应商可能在错误正文中回显请求参数，不能把它们复制到诊断日志。
+  if (profile.apiKey) message = message.replaceAll(profile.apiKey, '***')
+  if (task.prompt) message = message.replaceAll(task.prompt, '***')
+  return message
 }

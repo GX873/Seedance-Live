@@ -1,4 +1,5 @@
-import type { AssetKind, AssetRole, StoredAsset } from '@/types'
+import type { AssetKind, AssetRole, ProviderProfile, StoredAsset } from '@/types'
+import { loadImage } from './seedanceImage'
 import { generateId } from './id'
 import { hashBlob, blobToArrayBuffer, blobToDataUrl, isDirectUrl } from './blob'
 import { probeVideo, probeAudio, type VideoMeta } from './video'
@@ -34,10 +35,10 @@ export function referenceRoleFromFile(file: File): AssetRole | null {
 }
 
 /**
- * 将本地文件入库：计算 blob 哈希去重、探测视频/音频元信息、写入 blobs 表，
+ * 将本地文件入库：计算 blob 哈希去重、探测素材元信息、写入 blobs 表，
  * 返回引用该 blob 的 StoredAsset。
  */
-export async function ingestFile(file: File, role: AssetRole): Promise<StoredAsset> {
+export async function ingestFile(file: File, role: AssetRole, provider: ProviderProfile['kind'] = 'seedance'): Promise<StoredAsset> {
   const kind = roleKind(role)
   const mime = file.type || guessMime(file.name, kind)
   const blobId = await hashBlob(file)
@@ -46,7 +47,11 @@ export async function ingestFile(file: File, role: AssetRole): Promise<StoredAss
   let width: number | undefined
   let height: number | undefined
   let durationMs: number | undefined
-  if (kind === 'video') {
+  if (kind === 'image' && provider === 'seedance') {
+    const image = await loadImage(file)
+    width = image.naturalWidth
+    height = image.naturalHeight
+  } else if (kind === 'video') {
     try {
       const meta: VideoMeta = await probeVideo(file)
       width = meta.width
@@ -108,13 +113,13 @@ export async function ingestUrl(url: string, role: AssetRole, name = ''): Promis
  * 解析素材为提交给 API 的 URL：公网/asset:// 直传，
  * 否则取本地 blob 转 dataUrl 内联进请求。
  */
-export async function resolveAssetForApi(asset: StoredAsset): Promise<string> {
+export async function resolveAssetForApi(asset: StoredAsset, prepare?: (blob: Blob) => Promise<Blob>): Promise<string> {
   if (asset.sourceUrl && isDirectUrl(asset.sourceUrl)) return asset.sourceUrl
   if (!asset.blobId) throw new Error(`素材 ${asset.name} 无可用的 URL 或本地数据`)
   const stored = await getBlob(asset.blobId)
   if (!stored) throw new Error(`素材 ${asset.name} 的本地数据已丢失`)
   const blob = new Blob([stored.buffer], { type: stored.mime })
-  return blobToDataUrl(blob)
+  return blobToDataUrl(prepare ? await prepare(blob) : blob)
 }
 
 function guessMime(name: string, kind: AssetKind): string {

@@ -8,6 +8,7 @@ import { useI18nStore } from '@/stores/i18n'
 import { useTasksStore } from '@/stores/tasks'
 import { MODEL_META } from '@/config/models'
 import { useTicker } from '@/composables/useTicker'
+import { imageRatioHint } from '@/lib/seedanceImage'
 import { useTaskMedia } from '@/composables/useTaskItem'
 import Modal from '@/components/common/Modal.vue'
 import Icon from '@/components/common/Icon.vue'
@@ -19,6 +20,7 @@ const emit = defineEmits<{ close: []; select: [id: string] }>()
 const tasks = useTasksStore()
 const { t } = useI18nStore()
 const task = computed(() => props.show && props.taskId ? tasks.tasks.find(item => item.id === props.taskId) : undefined)
+const ratioHint = computed(() => task.value && imageRatioHint(task.value))
 const chain = computed(() => task.value ? tasks.getTaskChain(task.value.id) : [])
 const { videoUrl, coverUrl, lastFrameUrl } = useTaskMedia(() => task.value)
 const now = useTicker(() => task.value?.status === 'running')
@@ -70,7 +72,11 @@ async function saveMark(customWatermark?: TextWatermark) {
         <span>{{ t('gallery.assets') }} · {{ task.assetIds.length }}</span>
         <span v-if="task.remoteTaskId" class="select-all">{{ t('gallery.remote') }} · {{ task.remoteTaskId }}</span>
       </div>
-      <p v-if="task.error" class="text-th-error">{{ task.error }}</p>
+      <p v-if="task.error" class="text-th-error">{{ ratioHint || task.error }}</p>
+      <details v-if="ratioHint" class="text-xs text-th-text-secondary">
+        <summary>{{ t('gallery.diagnostic') }}</summary>
+        <pre class="whitespace-pre-wrap break-all mt-2">{{ task.error }}</pre>
+      </details>
       <details v-if="task.errorDetails && Object.keys(task.errorDetails).length" class="rounded-xl bg-th-bg-base p-4">
         <summary class="text-th-text-secondary flex items-center gap-2"><Icon name="down" :size="14" />{{ t('gallery.diagnostic') }}</summary>
         <pre class="whitespace-pre-wrap break-all text-xs mt-3">{{ JSON.stringify(task.errorDetails, null, 2) }}</pre>

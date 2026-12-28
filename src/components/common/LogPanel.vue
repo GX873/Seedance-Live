@@ -5,6 +5,7 @@ import Icon from './Icon.vue'
 import VirtualLogList from './VirtualLogList.vue'
 import LogDetails from './LogDetails.vue'
 import { exportEntries, isSubmitRequest, useLogsStore, type LogCategory, type LogEntry, type LogLevel } from '@/stores/logs'
+import { HISTORY_LIMIT } from '@/lib/logHistory'
 import { useI18nStore } from '@/stores/i18n'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
@@ -31,7 +32,7 @@ const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   return logs.entries.filter(e => levelFilter.value.has(e.level)
     && (catFilter.value === 'all' || e.category === catFilter.value)
-    && (!kw || e.message.toLowerCase().includes(kw) || e.dataText?.toLowerCase().includes(kw)))
+    && (!kw || e.message.toLowerCase().includes(kw) || e.taskId?.toLowerCase().includes(kw) || e.dataText?.toLowerCase().includes(kw)))
 })
 // 下滑时保留当前行及其顺序，避免头部插入和底部淘汰打乱虚拟列表的动态测量。
 const listVersion = ref(0)
@@ -77,7 +78,7 @@ function clear() {
 async function copyAll() {
   try {
     const text = logs.entries
-      .map(e => `[${new Date(e.ts).toLocaleTimeString()}] [${e.level}] [${e.category}] ${e.message}${e.data != null ? '\n' + JSON.stringify(e.data, null, 2) : ''}`)
+      .map(e => `[${new Date(e.ts).toLocaleString()}] [${e.level}] [${e.category}] ${e.taskId ? `[${e.taskId}] ` : ''}${e.message}${e.data != null ? '\n' + JSON.stringify(e.data, null, 2) : ''}`)
       .join('\n\n')
     await navigator.clipboard.writeText(text)
     toast.show(t('log.copied'), 'success')
@@ -125,11 +126,15 @@ function exportJson() {
           <div class="flex gap-2 sm:ml-auto">
             <button class="btn" :disabled="!logs.entries.length" @click="copyAll">{{ t('log.copy') }}</button>
             <button class="btn" :disabled="!logs.entries.length" @click="exportJson"><Icon name="download" :size="15" />{{ t('log.export') }}</button>
-            <button class="btn danger" :disabled="!logs.entries.length" @click="clear">{{ t('log.clear') }}</button>
+            <button class="btn danger" :disabled="!logs.entries.length && !logs.storageFailed" @click="clear">{{ t('log.clear') }}</button>
           </div>
         </div>
         <div class="flex items-center gap-3 text-xs text-th-text-muted">
-          <span class="flex-1">{{ t('log.privacy') }}</span>
+          <div class="flex-1">
+            <p v-if="logs.storageFailed" role="alert" class="text-th-error">{{ t('log.storageFailed') }}</p>
+            <p v-else>{{ t('log.retention', { n: HISTORY_LIMIT }) }}</p>
+            <p>{{ t('log.privacy') }}</p>
+          </div>
           <button class="w-28 text-right text-th-accent tabular-nums" :class="{ invisible: !reading }" @click="showLatest">
             ↑ {{ newCount ? t('log.newEntries', { n: newCount }) : t('log.latest') }}
           </button>
@@ -142,10 +147,14 @@ function exportJson() {
           </template>
           <template #row="{ item }">
             <div class="entry">
-              <time class="text-th-text-muted tabular-nums">{{ new Date(item.ts).toLocaleTimeString() }}</time>
+              <time class="text-th-text-muted tabular-nums">
+                <span class="block text-xs">{{ new Date(item.ts).toLocaleDateString() }}</span>
+                {{ new Date(item.ts).toLocaleTimeString() }}
+              </time>
               <span :class="colors[item.level]" class="font-mono">{{ item.level }}</span>
               <span class="text-th-text-secondary">{{ categories[item.category] }}</span>
               <div class="message">
+                <span v-if="item.taskId" class="text-xs text-th-text-muted font-mono mr-2" :title="item.taskId">#{{ item.taskId.slice(0, 8) }}</span>
                 {{ item.message }}
                 <button v-if="item.data != null" class="text-th-accent ml-2" :aria-expanded="expanded.has(item.id)" @click="toggle(expanded, item.id)">
                   {{ t(expanded.has(item.id) ? 'log.collapse' : isSubmitRequest(item) ? 'log.request' : 'log.expand') }}

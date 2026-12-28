@@ -47,6 +47,11 @@ beforeEach(async () => {
   fetchMock.mockReset().mockImplementation(async () => Response.json({ id: 'remote', task_id: 'remote' }))
   vi.stubGlobal('fetch', fetchMock)
   await putBlob({ id: image.blobId, mime: image.mime, buffer: new Uint8Array(image.size).fill(255).buffer })
+  vi.stubGlobal('Image', class {
+    naturalWidth = 1280
+    naturalHeight = 720
+    async decode() {}
+  })
   vi.stubGlobal('FileReader', class {
     result = ''
     onload?: () => void
@@ -107,7 +112,27 @@ describe('video submission logs', () => {
     })
   })
 
+  it('blocks unreadable local images without dimensions before making any request', async () => {
+    vi.stubGlobal('Image', class {
+      async decode() { throw new Error('invalid image') }
+    })
+    await expect(seedanceProvider.submit(context([image]))).rejects.toThrow('无法读取图片')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(useLogsStore().entries.filter(isSubmitRequest)).toHaveLength(0)
+  })
+
+  it.each(['asset://image-1', 'https://example.invalid/photo.png'])('checks known dimensions without downloading %s', async sourceUrl => {
+    const remote = { ...image, blobId: '', sourceUrl }
+    await expect(seedanceProvider.submit(context([{ ...remote, width: 2580, height: 1000 }]))).rejects.toThrow('远程图片')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await seedanceProvider.submit(context([remote]))
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const sent = JSON.parse(fetchMock.mock.calls[0][1]!.body as string)
+    expect(sent.content[1].image_url.url).toBe(sourceUrl)
+  })
+
   it('logs only rendered custom fields and masks credentials without modifying the real request', async () => {
+    vi.stubGlobal('Image', undefined)
     const ctx = context([image, video, audio], createDefaultCustomProfile())
     ctx.proxy = { enabled: true, mode: 'query', url: 'https://proxy.invalid' }
     const tpl = ctx.profile.custom!
