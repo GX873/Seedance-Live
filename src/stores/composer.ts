@@ -5,7 +5,8 @@ import { normalizeWatermark } from '@/lib/watermark'
 import { defaultParams } from '@/config/options'
 import { DEFAULT_MODEL, MODEL_META, fitModel, knownModel, paramsForInput } from '@/config/models'
 import { useSettingsStore } from './settings'
-import { getAssets } from '@/db/repos'
+import { getAssets, putAssets } from '@/db/repos'
+import { generateId } from '@/lib/id'
 
 const STORAGE_KEY = 'seedance-live:composer'
 
@@ -153,15 +154,25 @@ export const useComposerStore = defineStore('composer', () => {
     params.value = fitModel(params.value, model)
   }
 
-  function canAddAsset(role: AssetRole) {
+  function assetQuota(role: AssetRole) {
     const limits = modelMeta.value.limits
     const max = { referenceImage: limits.images, referenceVideo: limits.videos, referenceAudio: limits.audios, firstFrame: 1, lastFrame: 1 }
-    return assets.value.filter(a => a.role === role).length < max[role]
+    return { count: assets.value.filter(a => a.role === role).length, max: max[role] }
+  }
+
+  function canAddAsset(role: AssetRole) {
+    const { count, max } = assetQuota(role)
+    return count < max
   }
 
   function addAsset(asset: StoredAsset) {
-    assets.value.push(asset)
-    assetIds.value.push(asset.id)
+    // 文件读取期间可能又添加了素材，写入草稿前复核名额。
+    if (!canAddAsset(asset.role)) return false
+    const last = asset.role === 'firstFrame' ? assets.value.findIndex(a => a.role === 'lastFrame') : -1
+    const index = last === -1 ? assets.value.length : last
+    assets.value.splice(index, 0, asset)
+    assetIds.value.splice(index, 0, asset.id)
+    return true
   }
 
   // 新引用仅替换草稿中的同一位置，历史任务仍使用原素材 ID。
@@ -170,6 +181,21 @@ export const useComposerStore = defineStore('composer', () => {
     if (index < 0) return
     assets.value[index] = asset
     assetIds.value[index] = asset.id
+  }
+
+  async function swapKeyframes() {
+    const frame = (role: AssetRole) => assets.value.find(a => a.role === role)
+    const first = frame('firstFrame')
+    const last = frame('lastFrame')
+    if (!first && !last) return
+    // 历史任务仍按原 ID 读取帧角色。只复制元数据，复用原 Blob 或远程引用。
+    const swapped: StoredAsset[] = []
+    if (last) swapped.push({ ...last, id: generateId(), role: 'firstFrame' })
+    if (first) swapped.push({ ...first, id: generateId(), role: 'lastFrame' })
+    await putAssets(swapped)
+    if (first !== frame('firstFrame') || last !== frame('lastFrame')) return
+    if (first) replaceAsset(first.id, swapped[0])
+    if (last) replaceAsset(last.id, swapped[swapped.length - 1])
   }
 
   function removeAsset(id: string) {
@@ -228,9 +254,11 @@ export const useComposerStore = defineStore('composer', () => {
     supportsProviderWatermark,
     setWatermark,
     setModel,
+    assetQuota,
     canAddAsset,
     addAsset,
     replaceAsset,
+    swapKeyframes,
     removeAsset,
     swapAssets,
     clearAssets,

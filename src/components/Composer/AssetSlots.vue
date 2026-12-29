@@ -5,10 +5,11 @@ import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useI18nStore } from '@/stores/i18n'
 import { ingestFile, fileMatchesRole } from '@/lib/asset'
-import { getBlob, putAsset } from '@/db/repos'
-import { arrayBufferToBlob, isAssetUrl, isHttpUrl } from '@/lib/blob'
-import { isVideoSource } from '@/lib/referenceVideo'
-import VideoReferenceDialog from './VideoReferenceDialog.vue'
+import { getBlob } from '@/db/repos'
+import { arrayBufferToBlob, isAssetUrl } from '@/lib/blob'
+import { requiresArkReference, type SourceMode } from '@/lib/assetSource'
+import AssetReferenceCard from './AssetReferenceCard.vue'
+import AssetReferenceDialog from './AssetReferenceDialog.vue'
 import type { AssetRole, StoredAsset } from '@/types'
 
 import Icon from '@/components/common/Icon.vue'
@@ -38,15 +39,36 @@ const refAssets = computed(() =>
 )
 
 const official = computed(() => settings.activeProfile.kind === 'seedance')
-const videoDialog = ref<{ asset?: StoredAsset }>()
-const videoCount = computed(() => assetsOf('referenceVideo').length)
+type FrameRole = 'firstFrame' | 'lastFrame'
+const dialog = ref<{ mode: SourceMode; frame?: FrameRole; asset?: StoredAsset }>()
+const sources = [
+  { mode: 'local', icon: 'upload', label: 'asset.local', short: 'asset.file' },
+  { mode: 'url', icon: 'globe', label: 'asset.url', short: 'asset.link' },
+  { mode: 'id', icon: 'cube', label: 'asset.id', short: 'ID' },
+] as const
 
-function openVideoDialog() {
-  if (!composer.canAddAsset('referenceVideo')) {
-    toast.show(t('validate.videosMax', { n: limits.value.videos }), 'error')
-    return
+function addFrom(mode: 'local' | SourceMode, frame?: FrameRole) {
+  if (mode === 'local') fileInputs.value[frame ?? 'refPool']?.click()
+  else dialog.value = { mode, frame }
+}
+
+function isReference(asset: StoredAsset) {
+  return official.value ? requiresArkReference(asset) : asset.sourceUrl !== undefined
+}
+
+function replaceReference(asset: StoredAsset) {
+  dialog.value = { asset, mode: isAssetUrl(asset.sourceUrl ?? '') ? 'id' : 'url' }
+}
+
+async function addLocalFile(file: File, role: AssetRole) {
+  const showLimit = () => toast.show(t('toast.assetRoleMax', { role: t(`asset.${role}`) }), 'error')
+  if (!composer.canAddAsset(role)) return showLimit()
+  try {
+    const asset = await ingestFile(file, role, settings.activeProfile.kind)
+    if (!composer.addAsset(asset)) showLimit()
+  } catch (err) {
+    toast.show(t('toast.assetFailedDetailed', { name: file.name, msg: err instanceof Error ? err.message : String(err) }), 'error')
   }
-  videoDialog.value = {}
 }
 
 async function handleFiles(role: AssetRole, files: FileList | null, autoRole: boolean = false) {
@@ -70,17 +92,7 @@ async function handleFiles(role: AssetRole, files: FileList | null, autoRole: bo
       continue
     }
 
-    if (!composer.canAddAsset(targetRole)) {
-      toast.show(t('toast.assetRoleMax', { role: targetRole }), 'error')
-      continue
-    }
-
-    try {
-      const asset = await ingestFile(file, targetRole, settings.activeProfile.kind)
-      composer.addAsset(asset)
-    } catch (err) {
-      toast.show(t('toast.assetFailedDetailed', { name: file.name, msg: err instanceof Error ? err.message : String(err) }), 'error')
-    }
+    await addLocalFile(file, targetRole)
   }
 
   if (skippedVideo) toast.show(t('asset.localVideo'), 'info', 6000)
@@ -88,21 +100,11 @@ async function handleFiles(role: AssetRole, files: FileList | null, autoRole: bo
   if (input) input.value = ''
 }
 
-function swapKeyframes() {
-  const first = assetsOf('firstFrame')[0]
-  const last = assetsOf('lastFrame')[0]
-  // 交换首尾帧：各自移除后以对方角色重新加入，并持久化到 IndexedDB
-  if (first) {
-    const updated = { ...first, role: 'lastFrame' as const }
-    composer.removeAsset(first.id)
-    composer.addAsset(updated)
-    void putAsset(updated)
-  }
-  if (last) {
-    const updated = { ...last, role: 'firstFrame' as const }
-    composer.removeAsset(last.id)
-    composer.addAsset(updated)
-    void putAsset(updated)
+async function swapKeyframes() {
+  try {
+    await composer.swapKeyframes()
+  } catch {
+    toast.show(t('toast.storageUnavailable'), 'error')
   }
 }
 
@@ -194,18 +196,13 @@ async function fillKeyframesInOrder(files: FileList) {
     if (assetsOf('firstFrame').length === 0) targetRole = 'firstFrame'
     else if (assetsOf('lastFrame').length === 0) targetRole = 'lastFrame'
     else break // 首尾帧都已填，停止
-    try {
-      const asset = await ingestFile(file, targetRole, settings.activeProfile.kind)
-      composer.addAsset(asset)
-    } catch (err) {
-      toast.show(t('toast.assetFailedDetailed', { name: file.name, msg: err instanceof Error ? err.message : String(err) }), 'error')
-    }
+    await addLocalFile(file, targetRole)
   }
 }
 
 function onDocPaste(e: ClipboardEvent) {
   // 焦点在文本输入框时，让文本正常粘贴，不拦截
-  if (videoDialog.value || isTextTarget(e.target)) return
+  if (dialog.value || isTextTarget(e.target)) return
   const files = e.clipboardData?.files
   if (!files || !files.length) return
   e.preventDefault()
@@ -221,11 +218,10 @@ onMounted(() => document.addEventListener('paste', onDocPaste))
 onBeforeUnmount(() => document.removeEventListener('paste', onDocPaste))
 
 // ===== 素材预览 URL 解析 =====
-// 远程视频只作为引用展示，不为缩略图或草稿恢复请求签名链接。
+// 远程素材只作为引用展示，不为缩略图或草稿恢复请求签名链接。
 const previewUrls = ref<Record<string, string>>({})
 
 async function resolveAssetUrl(asset: StoredAsset): Promise<string | null> {
-  if (asset.sourceUrl) return isHttpUrl(asset.sourceUrl) ? asset.sourceUrl : null
   if (!asset.blobId) return null
   const stored = await getBlob(asset.blobId)
   if (!stored) return null
@@ -233,10 +229,7 @@ async function resolveAssetUrl(asset: StoredAsset): Promise<string | null> {
   return URL.createObjectURL(blob)
 }
 
-// 只有自定义供应商的本地视频需要读取 Blob 生成预览。
-const previewableAssets = computed(() => composer.assets.filter(
-  a => a.kind !== 'video' || (!official.value && !a.sourceUrl),
-))
+const previewableAssets = computed(() => composer.assets.filter(a => !isReference(a)))
 
 watch(
   previewableAssets,
@@ -270,10 +263,6 @@ watch(
 const lightboxAsset = ref<StoredAsset | null>(null)
 const lightboxUrl = computed(() => (lightboxAsset.value ? previewUrls.value[lightboxAsset.value.id] : ''))
 function openLightbox(a: StoredAsset) {
-  if (a.role === 'referenceVideo' && official.value) {
-    videoDialog.value = { asset: a }
-    return
-  }
   if (!previewUrls.value[a.id]) return
   lightboxAsset.value = a
 }
@@ -296,7 +285,7 @@ function dropFiles(event: DragEvent) {
 }
 defineExpose({ dropFiles })
 
-const frames = [['firstFrame', 'asset.startFrame'], ['lastFrame', 'asset.endFrame']] as const
+const frames = (['firstFrame', 'lastFrame'] as const).map(role => ({ role, label: `asset.${role}` }))
 </script>
 
 <template>
@@ -317,16 +306,9 @@ const frames = [['firstFrame', 'asset.startFrame'], ['lastFrame', 'asset.endFram
         :class="{ 'opacity-40': draggingId === a.id, 'ring-2 ring-th-accent': dropTargetId === a.id }"
         @dragstart="onAssetDragStart(a, $event)" @dragend="onAssetDragEnd" @dragover="onAssetDragOver(a, $event)"
         @dragleave="onAssetDragLeave(a, $event)" @drop="onAssetDrop(a, $event)">
-        <button class="absolute inset-0 grid place-items-center" :disabled="!official && a.kind === 'video' && !!a.sourceUrl"
-          :title="official && a.kind === 'video' ? t('asset.replaceVideo') + ' · ' + a.name : a.name" @click="openLightbox(a)">
+        <AssetReferenceCard v-if="isReference(a)" :asset="a" :editable="official" @click="replaceReference(a)" />
+        <button v-else class="absolute inset-0 grid place-items-center" :title="a.name" @click="openLightbox(a)">
           <img v-if="a.kind === 'image'" :src="previewUrls[a.id]" :alt="a.name" draggable="false" />
-          <template v-else-if="a.kind === 'video' && (official || a.sourceUrl)">
-            <Icon name="film" :size="23" class="text-th-accent" />
-            <span class="absolute left-1 top-1 text-[10px] font-semibold">
-              <span v-if="official && !isVideoSource(a.sourceUrl)" class="text-th-warning">!</span>
-              <span v-else class="text-th-accent">{{ isAssetUrl(a.sourceUrl ?? '') ? 'ID' : 'URL' }}</span>
-            </span>
-          </template>
           <template v-else-if="a.kind === 'video'">
             <video :src="previewUrls[a.id]" muted playsinline draggable="false" />
             <Icon name="play" class="absolute" />
@@ -339,30 +321,33 @@ const frames = [['firstFrame', 'asset.startFrame'], ['lastFrame', 'asset.endFram
       <button v-if="!official" class="thumb flex items-center justify-center text-th-accent" :title="t('asset.add')" @click="fileInputs.refPool?.click()"><Icon name="plus" /></button>
     </div>
     <div v-if="official" class="sources" :class="{ compact: refAssets.length }">
-      <button :title="t('asset.localHint') + ' · ' + t('asset.paste') + '\n' + t('asset.referenceLimits', { ...limits })" @click="fileInputs.refPool?.click()">
-        <Icon name="upload" :size="20" />
-        <span>{{ t('asset.localMedia') }}</span>
-        <small v-if="!refAssets.length">{{ t('asset.localHint') }}</small>
-      </button>
-      <button :title="t('asset.videoHint') + '\n' + t('validate.videosMax', { n: limits.videos })" @click="openVideoDialog">
-        <Icon name="film" :size="20" />
-        <span>{{ t('asset.video') }}<small v-if="videoCount" class="ml-1 tabular-nums">{{ videoCount }}/{{ limits.videos }}</small></span>
-        <small v-if="!refAssets.length">{{ t('asset.videoHint') }}</small>
+      <button v-for="item in sources" :key="item.mode" :aria-label="t(item.label)" @click="addFrom(item.mode)"
+        :title="(item.mode === 'local' ? t('asset.localMedia') + ' · ' + t('asset.paste') : t('asset.allMedia')) + '\n' + t('asset.referenceLimits', { ...limits })">
+        <Icon :name="item.icon" :size="20" />
+        <span>{{ t(item.label) }}</span>
+        <small v-if="!refAssets.length">{{ t(item.mode === 'local' ? 'asset.localMedia' : 'asset.allMedia') }}</small>
       </button>
     </div>
-    <VideoReferenceDialog v-if="official && videoDialog" :asset="videoDialog.asset" @close="videoDialog = undefined" />
   </div>
   <div v-else class="flex items-center gap-2">
-    <template v-for="([role, label], index) in frames" :key="role">
+    <template v-for="({ role, label }, index) in frames" :key="role">
       <button v-if="index" class="icon-btn" :title="t('asset.swap')" @click="swapKeyframes"><Icon name="swap" /></button>
       <div class="dropzone relative flex-1" :class="{ over: isDragOver[role] }"
         @dragover="onDragOver(role, $event)" @dragleave="onDragLeave(role, $event)" @drop="onDrop(role, $event)">
         <input :ref="el => fileInputs[role] = el as HTMLInputElement | null" type="file" class="hidden" accept="image/*"
           @change="handleFiles(role, ($event.target as HTMLInputElement).files)" />
-        <button v-if="!assetsOf(role).length" class="absolute inset-0 flex flex-col justify-center items-center gap-2 text-[13px]"
+        <div v-if="official && !assetsOf(role).length" class="frame-sources" role="group" :aria-label="t(label)">
+          <span>{{ t(label) }}</span>
+          <button v-for="item in sources" :key="item.mode" :title="t(item.label)" :aria-label="t(label) + ' · ' + t(item.label)"
+            @click="addFrom(item.mode, role)">
+            <Icon :name="item.icon" :size="17" />{{ item.mode === 'id' ? 'ID' : t(item.short) }}
+          </button>
+        </div>
+        <button v-else-if="!assetsOf(role).length" class="absolute inset-0 flex flex-col justify-center items-center gap-2 text-[13px]"
           @click="fileInputs[role]?.click()"><Icon name="plus" class="text-th-accent" />{{ t(label) }}</button>
         <div v-for="a in assetsOf(role)" :key="a.id" class="absolute inset-0 thumb">
-          <button class="absolute inset-0" @click="openLightbox(a)">
+          <AssetReferenceCard v-if="isReference(a)" :asset="a" :frame-label="t(label)" :editable="official" @click="replaceReference(a)" />
+          <button v-else class="absolute inset-0" @click="openLightbox(a)">
             <img :src="previewUrls[a.id]" :alt="a.name" />
             <span class="absolute bottom-1 left-1 text-xs px-2 py-1 rounded bg-black/60">{{ t(label) }}</span>
           </button>
@@ -371,6 +356,7 @@ const frames = [['firstFrame', 'asset.startFrame'], ['lastFrame', 'asset.endFram
       </div>
     </template>
   </div>
+  <AssetReferenceDialog v-if="official && dialog" v-bind="dialog" @close="dialog = undefined" />
   <Modal :show="!!lightboxAsset" :title="lightboxAsset?.name" width="900px" @close="closeLightbox">
     <img v-if="lightboxAsset?.kind === 'image'" :src="lightboxUrl" :alt="lightboxAsset.name" class="max-h-[72dvh] mx-auto" />
     <video v-else-if="lightboxAsset?.kind === 'video'" :src="lightboxUrl" class="w-full max-h-[72dvh]" controls autoplay playsinline />
@@ -382,14 +368,17 @@ const frames = [['firstFrame', 'asset.startFrame'], ['lastFrame', 'asset.endFram
 .dropzone { border: 1px dashed #514d45; border-radius: 12px; background: #1e1d1c; transition: border-color .2s, background-color .2s; }
 .dropzone.relative, .upload { min-height: var(--upload-height, 112px); }
 .dropzone:hover, .dropzone.over { border-color: var(--gold-border); background: var(--gold-tint); }
-.sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 5px; min-height: var(--upload-height, 112px); }
-.sources button { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; border-radius: 8px; font-size: 13px; }
-.sources button:hover { background: var(--gold-tint); }
+.sources, .frame-sources { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 5px; min-height: var(--upload-height, 112px); }
+.sources button, .frame-sources button { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; border-radius: 8px; font-size: 13px; }
+.sources button:hover, .frame-sources button:hover { background: var(--gold-tint); }
 .sources button + button { box-shadow: -1px 0 var(--th-border); }
-.sources svg { color: var(--th-accent); }
+.sources svg, .frame-sources svg { color: var(--th-accent); }
 .sources small { font-size: 11px; color: var(--th-text-muted); }
 .sources.compact { min-height: 48px; border-top: 1px solid var(--th-border); }
 .sources.compact button { flex-direction: row; gap: 6px; }
+.frame-sources { align-content: center; padding: 3px; text-align: center; font-size: 13px; }
+.frame-sources span { grid-column: 1 / -1; margin: 3px 0; }
+.frame-sources button { min-height: 46px; font-size: 11px; color: var(--th-text-secondary); }
 .asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; padding: 9px; max-height: 35dvh; overflow-y: auto; }
 .thumb { border-radius: 9px; background: #29292b; overflow: hidden; }
 .asset-grid .thumb { position: relative; aspect-ratio: 1; }
@@ -397,18 +386,23 @@ const frames = [['firstFrame', 'asset.startFrame'], ['lastFrame', 'asset.endFram
 .remove { position: absolute; top: 4px; right: 4px; background: #000a; padding: 5px; border-radius: 50%; }
 .remove:hover { background: #912f2f; }
 @media (min-width: 961px) {
-  .dropzone:has(.sources.compact) { display: grid; grid-template-columns: minmax(0, 1fr) 148px; align-items: center; }
+  .dropzone:has(.sources.compact) { display: grid; grid-template-columns: minmax(0, 1fr) 114px; align-items: center; }
   .dropzone:has(.sources.compact) .asset-grid { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; padding: 7px; }
   .sources.compact { grid-template-columns: 1fr; border-top: 0; border-left: 1px solid var(--th-border); padding: 4px; }
-  .sources.compact button { min-height: 36px; gap: 4px; font-size: 12px; }
+  .sources.compact button { min-height: 30px; gap: 6px; font-size: 12px; }
   .sources.compact button + button { box-shadow: 0 -1px var(--th-border); }
   .sources.compact svg { width: 16px; }
 }
 @media (min-width: 961px) and (max-height: 800px) {
   .sources { min-height: 62px; }
-  .sources:not(.compact) button { display: grid; grid-template-columns: auto auto; gap: 0 9px; text-align: left; align-content: center; }
-  .sources:not(.compact) svg { grid-row: span 2; }
+  .sources:not(.compact) small { display: none; }
+  .sources.compact button { min-height: 26px; }
   .upload { display: grid; grid-template-columns: auto auto; gap: 2px 14px; min-height: 62px; text-align: left; }
   .upload svg { grid-row: span 2; margin: 0; }
+}
+@media (max-width: 420px) {
+  .asset-grid { grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); gap: 6px; padding: 7px; }
+  .sources.compact button { flex-direction: column; gap: 3px; font-size: 12px; }
+  .sources small { font-size: 10px; }
 }
 </style>

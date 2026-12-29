@@ -32,6 +32,12 @@ export function putAsset(asset: StoredAsset): Promise<IDBValidKey> {
   return withStore(STORE_ASSETS, 'readwrite', (s) => s.put(toStorable(asset)))
 }
 
+export function putAssets(assets: StoredAsset[]): Promise<void> {
+  return withTransaction(STORE_ASSETS, 'readwrite', (stores) => {
+    for (const asset of assets) stores[STORE_ASSETS].put(toStorable(asset))
+  })
+}
+
 export function getAsset(id: string): Promise<StoredAsset | undefined> {
   return withStore(STORE_ASSETS, 'readonly', (s) => s.get(id) as IDBRequest<StoredAsset | undefined>)
 }

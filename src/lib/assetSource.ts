@@ -1,14 +1,25 @@
 import type { ProviderProfile, StoredAsset, VideoTask } from '@/types'
 import { isAssetUrl, isHttpUrl } from './blob'
 
-// 原配置不存在时，不能把签名链接或视频文件交给自动回退的供应商。
-export function videoProviderChanged(task: VideoTask, profile: ProviderProfile, assets: StoredAsset[]): boolean {
+export type SourceMode = 'url' | 'id'
+
+// 方舟只允许本地图片和音频走 Blob；无效引用不能回退为本地文件。
+export function requiresArkReference(asset: StoredAsset): boolean {
+  return asset.sourceUrl !== undefined || !asset.blobId || asset.role === 'referenceVideo'
+}
+
+export function hasInvalidAssetSource(asset: StoredAsset): boolean {
+  return requiresArkReference(asset) && !isAssetSource(asset.sourceUrl)
+}
+
+// 原配置不存在时，不能把签名链接、素材 ID 或视频文件交给回退的供应商。
+export function assetProviderChanged(task: VideoTask, profile: ProviderProfile, assets: StoredAsset[]): boolean {
   return (task.providerId !== profile.id || task.providerKind !== profile.kind)
-    && assets.some(a => a.role === 'referenceVideo')
+    && assets.some(requiresArkReference)
 }
 
 // 只检查格式及明显的本机/内网地址，不探测远端，也不重写签名 URL。
-export function isVideoSource(source?: string): source is string {
+export function isAssetSource(source?: string): source is string {
   if (!source || typeof source !== 'string') return false
   if (isAssetUrl(source)) return /^asset:\/\/[a-zA-Z0-9][\w-]*$/.test(source)
   if (!isHttpUrl(source) || /[\s\\\p{Cc}]/u.test(source)) return false
@@ -29,9 +40,9 @@ export function isVideoSource(source?: string): source is string {
   }
 }
 
-export function videoSourceFromInput(input: string, mode: 'url' | 'id'): string | undefined {
+export function assetSourceFromInput(input: string, mode: SourceMode): string | undefined {
   const value = input.trim()
   const source = mode === 'id' && !isAssetUrl(value) ? `asset://${value}` : value
   if (mode === 'url' && !isHttpUrl(source)) return
-  return isVideoSource(source) ? source : undefined
+  return isAssetSource(source) ? source : undefined
 }

@@ -2,7 +2,7 @@ import { providerWatermark } from '@/lib/watermark'
 import type { AssetRole, StoredAsset, VideoParams } from '@/types'
 import { MODEL_META } from '@/config/models'
 import { resolveAssetForApi } from '@/lib/asset'
-import { isVideoSource } from '@/lib/referenceVideo'
+import { hasInvalidAssetSource } from '@/lib/assetSource'
 import { imagePadding, prepareSeedanceImage } from '@/lib/seedanceImage'
 import { useI18nStore } from '@/stores/i18n'
 
@@ -51,9 +51,8 @@ export async function buildSeedancePayload(
   const is25 = MODEL_META[params.model]?.family === '2.5'
   const prepareImage = (blob: Blob) => prepareSeedanceImage(blob, is25)
   for (const asset of assets) {
-    // 官方视频只传远程引用，旧任务也不能回退到本地 Blob 编码。
-    if (asset.role === 'referenceVideo' && !isVideoSource(asset.sourceUrl)) {
-      throw new Error(useI18nStore().t('validate.videoSource'))
+    if (hasInvalidAssetSource(asset)) {
+      throw new Error(useI18nStore().t('validate.assetSource'))
     }
     const isImage = asset.kind === 'image'
     if (isImage && asset.sourceUrl) {

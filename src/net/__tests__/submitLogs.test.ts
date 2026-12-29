@@ -112,6 +112,56 @@ describe('video submission logs', () => {
     })
   })
 
+  it('sends image and audio references verbatim alongside local files without fetching them', async () => {
+    const remoteImage: StoredAsset = { ...image, id: 'photo', role: 'referenceImage', blobId: '', size: 0,
+      sourceUrl: 'https://Media.example.invalid/a%2Fb?part=1&sig=private-a%2Bb&part=2' }
+    const remoteAudio = { ...audio, sourceUrl: 'https://cdn.example.invalid/audio.wav?X-Tos-Signature=private-signature' }
+    const ctx = context([remoteImage, remoteAudio, video, { ...image, role: 'referenceImage' },
+      { ...remoteImage, id: 'img-id', sourceUrl: 'asset://img-1' }, { ...audio, id: 'audio-id', sourceUrl: 'asset://voice-1' }])
+    await seedanceProvider.submit(ctx)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const sent = JSON.parse(fetchMock.mock.calls[0][1]!.body as string)
+    expect(sent.content).toEqual([
+      { type: 'text', text: expect.stringContaining('图片1、音频1、视频1、图片2、图片3、音频2') },
+      { type: 'image_url', role: 'reference_image', image_url: { url: remoteImage.sourceUrl } },
+      { type: 'audio_url', role: 'reference_audio', audio_url: { url: remoteAudio.sourceUrl } },
+      { type: 'video_url', role: 'reference_video', video_url: { url: video.sourceUrl } },
+      { type: 'image_url', role: 'reference_image', image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) } },
+      { type: 'image_url', role: 'reference_image', image_url: { url: 'asset://img-1' } },
+      { type: 'audio_url', role: 'reference_audio', audio_url: { url: 'asset://voice-1' } },
+    ])
+    const logs = useLogsStore().entries
+    expect(JSON.stringify(logs) + JSON.stringify(exportEntries(logs)) + consoleText()).not.toContain('private-')
+    expect(logs.find(isSubmitRequest)!.dataText).toContain('part=1&sig=***&part=2')
+  })
+
+  it.each([
+    ['https://cdn.example.invalid/in?sign=private-in', 'asset://last'],
+    ['asset://first', 'https://cdn.example.invalid/out?auth_key=private-out'],
+  ])('sends first and last image references in their exact frame roles: %s', async (first, last) => {
+    const ctx = context([{ ...image, blobId: '', sourceUrl: first },
+      { ...image, id: 'last', role: 'lastFrame', blobId: '', sourceUrl: last }])
+    await seedanceProvider.submit(ctx)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const sent = JSON.parse(fetchMock.mock.calls[0][1]!.body as string)
+    expect(sent.content.slice(1)).toEqual([
+      { type: 'image_url', role: 'first_frame', image_url: { url: first } },
+      { type: 'image_url', role: 'last_frame', image_url: { url: last } },
+    ])
+    expect(sent).not.toHaveProperty('omni_reference_task_type')
+    expect(JSON.stringify(useLogsStore().entries)).not.toContain('private-')
+  })
+
+  it('never sends malformed references, even when a fallback Blob is present', async () => {
+    for (const asset of [image, { ...image, role: 'lastFrame' as const }, { ...image, role: 'referenceImage' as const }, audio]) {
+      for (const sourceUrl of ['https://localhost/file', 'asset://', 'blob:media', 'file:///image.png']) {
+        await expect(seedanceProvider.submit(context([{ ...asset, blobId: image.blobId, sourceUrl }]))).rejects.toThrow('公网链接')
+      }
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(useLogsStore().entries.filter(isSubmitRequest)).toHaveLength(0)
+  })
+
   it('sends signed videos intact in order but masks query credentials in log copies', async () => {
     const sourceUrl = 'https://cdn.example.invalid/f.MOV?part=2&X-Tos-Signature=private-a%2Bb&X-Tos-Security-Token=private-b&sig=private-c&X-Tos-Credential=private-d'
     const localAudio = { ...audio, sourceUrl: undefined, blobId: 'local-audio', mime: 'audio/wav' }

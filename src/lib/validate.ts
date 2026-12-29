@@ -1,6 +1,6 @@
 import type { AssetRole, ProviderProfile, SeedanceModel, StoredAsset, VideoParams } from '@/types'
 import { exceedsImageLimit, imagePadding } from './seedanceImage'
-import { isVideoSource } from './referenceVideo'
+import { hasInvalidAssetSource } from './assetSource'
 import { DEFAULT_MODEL, MODEL_META, SEEDANCE_25_MAX_REQUEST_BYTES, needsAdaptiveRatio } from '@/config/models'
 import { DURATION_MIN, PROMPT_MAX } from '@/config/options'
 import { useI18nStore } from '@/stores/i18n'
@@ -57,7 +57,7 @@ export function validateAssets(assets: StoredAsset[], model: SeedanceModel = DEF
   const allImages = assets.filter(a => a.kind === 'image')
   if ((is25 ? allImages : images).some(a => exceedsImageLimit(a.size, is25))) errors.push(t('validate.imageSize'))
   if (provider === 'seedance') {
-    if (videos.some(a => !isVideoSource(a.sourceUrl))) errors.push(t('validate.videoSource'))
+    if (assets.some(hasInvalidAssetSource)) errors.push(t('validate.assetSource'))
     for (const asset of allImages) {
       const padding = imagePadding(asset)
       if (padding?.error) {

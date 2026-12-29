@@ -54,6 +54,27 @@ describe('validateTask', () => {
     expect(validateTask(params, 'x', [{ ...local, blobId: '', sourceUrl: 'asset://clip-01' }])).toEqual([])
   })
 
+  it('图片、音频和帧图支持本地文件与远程引用，拒绝无效来源', () => {
+    for (const role of ['referenceImage', 'referenceAudio', 'firstFrame', 'lastFrame'] as const) {
+      const local = asset({ role, kind: role === 'referenceAudio' ? 'audio' : 'image' })
+      const check = (input: StoredAsset) => validateAssets(role === 'lastFrame' ? [asset({ role: 'firstFrame' }), input] : [input], SEEDANCE_25)
+      expect(check(local)).toEqual([])
+      for (const sourceUrl of ['asset://a-1', 'https://cdn.example.invalid/asset?part=2&part=1']) {
+        expect(check({ ...local, sourceUrl, blobId: '', size: 0 })).toEqual([])
+      }
+      for (const sourceUrl of ['', 'asset://', 'http://10.0.0.5/media', 'data:audio/wav;base64,AQ==']) {
+        expect(check({ ...local, sourceUrl })).toEqual([expect.stringContaining('公网链接')])
+      }
+      expect(check({ ...local, blobId: '' })).toEqual([expect.stringContaining('公网链接')])
+    }
+  })
+
+  it('远程图片不按 Base64 估算请求体，仍遵守首尾帧互斥', () => {
+    const remote = asset({ blobId: '', size: 24 * 1024 * 1024, sourceUrl: 'asset://photo' })
+    expect(validateAssets([remote, remote], SEEDANCE_25)).toEqual([])
+    expect(validateAssets([remote, { ...remote, role: 'firstFrame' }], SEEDANCE_25)).toEqual([expect.stringContaining('不能同时使用')])
+  })
+
   it('fast 模型不支持 1080p', () => {
     const params: VideoParams = { ...defaultParams('doubao-seedance-2.0-fast'), resolution: '1080p' }
     const errors = validateTask(params, 'x', [])

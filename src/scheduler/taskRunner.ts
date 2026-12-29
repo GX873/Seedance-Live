@@ -5,7 +5,7 @@ import { resolveProvider } from '@/provider/resolve'
 import { getAssets } from '@/db/repos'
 import { saveTaskResult } from '@/services/taskResult'
 import { log } from '@/lib/logger'
-import { videoProviderChanged } from '@/lib/referenceVideo'
+import { assetProviderChanged } from '@/lib/assetSource'
 import {
   POLL_LOG_EVERY_SEC,
   POLL_MAX_DURATION_SEC,
@@ -93,7 +93,7 @@ export function createTaskRunner(deps: TaskRunnerDependencies): TaskRunner {
       const task = deps.getTask(taskId)
       if (!task || controller.signal.aborted) return
       const assets = await getAssets(task.assetIds)
-      if (videoProviderChanged(task, profile, assets)) throw new Error(tr('error.videoProviderChanged'))
+      if (assetProviderChanged(task, profile, assets)) throw new Error(tr('error.assetProviderChanged'))
       const context: SubmitContext = {
         task,
         assets,

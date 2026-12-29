@@ -83,6 +83,50 @@ describe('Seedance 2.5 composer', () => {
     expect(await getAsset(first.id)).toEqual(first)
   })
 
+  it('restores mixed references, enforces quotas by type and replaces in place at the limit', async () => {
+    const photo = await ingestUrl('https://cdn.example.invalid/a.webp?sig=private/part', 'referenceImage')
+    const sound = await ingestUrl('asset://voice-1', 'referenceAudio')
+    expect(photo).toMatchObject({ name: 'a.webp', mime: 'image/webp', blobId: '', size: 0 })
+    const draft = { assetIds: [sound.id, photo.id] }
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'seedance-live:composer' ? JSON.stringify(draft) : null, setItem: vi.fn() })
+    const composer = useComposerStore()
+    await composer.initAssets()
+    expect(composer.assets).toEqual([sound, photo])
+    const max = composer.modelMeta.limits.audios
+    for (let i = 1; i < max; i++) composer.addAsset(await ingestUrl(`asset://more-${i}`, 'referenceAudio'))
+    expect(composer.assetQuota('referenceAudio')).toEqual({ count: max, max })
+    expect(composer.addAsset(sound)).toBe(false)
+    expect(composer.canAddAsset('referenceImage')).toBe(true)
+    expect(composer.canAddAsset('referenceVideo')).toBe(true)
+    const next = await ingestUrl('https://cdn.example.invalid/song.wav?sig=private', 'referenceAudio')
+    composer.replaceAsset(sound.id, next)
+    expect(composer.assetIds.slice(0, 2)).toEqual([next.id, photo.id])
+    expect(composer.assets[0]).toMatchObject({ kind: 'audio', mime: 'audio/wav', name: 'song.wav' })
+    expect(await getAsset(sound.id)).toEqual(sound)
+  })
+
+  it('orders frames by role and swaps their sources without changing historical asset records', async () => {
+    const composer = useComposerStore()
+    composer.setModel(SEEDANCE_25)
+    const last = await ingestUrl('asset://end', 'lastFrame')
+    const first = await ingestUrl('https://cdn.example.invalid/start?sig=private', 'firstFrame')
+    composer.addAsset(last)
+    composer.addAsset(first)
+    expect(composer.assetIds).toEqual([first.id, last.id])
+    expect(composer.addAsset(first)).toBe(false)
+    await composer.swapKeyframes()
+    expect(composer.assets).toMatchObject([
+      { role: 'firstFrame', sourceUrl: last.sourceUrl }, { role: 'lastFrame', sourceUrl: first.sourceUrl },
+    ])
+    expect(composer.renderParams.ratio).toBe('adaptive')
+    expect(await Promise.all(composer.assetIds.map(getAsset))).toEqual(composer.assets)
+    expect(await getAsset(first.id)).toEqual(first)
+    expect(await getAsset(last.id)).toEqual(last)
+    composer.removeAsset(composer.assetIds[0])
+    await composer.swapKeyframes()
+    expect(composer.assets).toMatchObject([{ role: 'firstFrame', sourceUrl: first.sourceUrl }])
+  })
+
   it('restores user parameters when sources are removed or providers switch', () => {
     const settings = useSettingsStore()
     const profileId = settings.activeProfile.id
@@ -111,6 +155,9 @@ describe('Seedance 2.5 task submission', () => {
     { id: 'legacy-video', expected: '公网链接' },
     { id: 'missing-video', expected: '不可用' },
     { id: 'signed-video', expected: '原供应商' },
+    { id: 'signed-image', expected: '原供应商' },
+    { id: 'signed-audio', expected: '原供应商' },
+    { id: 'invalid-frame', expected: '公网链接' },
   ])('preserves the failed task when retry cannot use $id', async ({ id, expected }) => {
     const settings = useSettingsStore()
     const tasks = useTasksStore()
@@ -121,10 +168,13 @@ describe('Seedance 2.5 task submission', () => {
     }
     if (id === 'legacy-video') await putAsset({ ...video, id, sourceUrl: undefined, blobId: 'old-file' })
     if (id === 'signed-video') await putAsset({ ...video, id, sourceUrl: 'https://cdn.example.invalid/f.mov?sig=test' })
+    if (id === 'signed-image') await putAsset({ ...video, id, role: 'referenceImage', kind: 'image', sourceUrl: 'https://cdn.example.invalid/p?sig=test' })
+    if (id === 'signed-audio') await putAsset({ ...video, id, role: 'referenceAudio', kind: 'audio', sourceUrl: 'asset://audio' })
+    if (id === 'invalid-frame') await putAsset({ ...video, id, role: 'firstFrame', kind: 'image', sourceUrl: 'asset://' })
     await putTask(failed)
     tasks.tasks.push(failed)
     settings.addProfile('custom')
-    if (id === 'signed-video') settings.removeProfile(failed.providerId)
+    if (id.startsWith('signed-')) settings.removeProfile(failed.providerId)
     await expect(tasks.retryTask(failed.id)).resolves.toEqual({ ok: false, error: expect.stringContaining(expected) })
     expect(tasks.tasks[0]).toEqual(failed)
     expect((await getAllTasks()).find(t => t.id === failed.id)).toEqual(failed)

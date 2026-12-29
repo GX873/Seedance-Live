@@ -44,13 +44,15 @@ describe('task runner', () => {
     expect(state.task.status).toBe('succeeded')
   })
 
-  it('does not send video references to a fallback profile at dispatch', async () => {
-    const state = createState(makeTask({ status: 'queued', providerId: 'removed', assetIds: ['clip'] }))
-    mocks.getAssets.mockResolvedValueOnce([{ id: 'clip', role: 'referenceVideo', sourceUrl: 'asset://clip' }])
-    await state.runner.execute('task-1')
-    expect(mocks.provider.submit).not.toHaveBeenCalled()
-    expect(state.task).toMatchObject({ status: 'failed', error: 'error.videoProviderChanged' })
-  })
+  it.each(['referenceImage', 'referenceVideo', 'referenceAudio', 'firstFrame', 'lastFrame'])(
+    'does not send %s references to a fallback profile at dispatch', async role => {
+      const state = createState(makeTask({ status: 'queued', providerId: 'removed', assetIds: ['clip'] }))
+      mocks.getAssets.mockResolvedValueOnce([{ id: 'clip', role, blobId: '', sourceUrl: 'asset://clip' }])
+      await state.runner.execute('task-1')
+      expect(mocks.provider.submit).not.toHaveBeenCalled()
+      expect(state.task).toMatchObject({ status: 'failed', error: 'error.assetProviderChanged' })
+    },
+  )
 
   it('does not resubmit a network failure without remote id', async () => {
     const state = createState(makeTask({ status: 'queued' }))

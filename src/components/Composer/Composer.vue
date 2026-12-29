@@ -160,7 +160,7 @@ defineExpose({ focusPrompt: () => prompt.value?.focus() })
   .editor:has(.video-task) { gap: clamp(9px, 4vh - 22px, 14px); }
 }
 @media (min-width: 961px) and (max-height: 820px) {
-  .editor:has(.video-task) .prompt-wrap :deep(textarea) { min-height: 48px; height: 48px; }
+  .editor:has(.video-task) .prompt-wrap :deep(textarea) { min-height: 48px; flex-basis: 48px; }
 }
 @media(max-width: 374px) {
   .editor-heading .section-heading { font-size: 15px; }

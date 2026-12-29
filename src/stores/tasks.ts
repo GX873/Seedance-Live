@@ -5,7 +5,7 @@ import { generateId } from '@/lib/id'
 import { paramsForInput } from '@/config/models'
 import { normalizeWatermark, providerWatermark } from '@/lib/watermark'
 import { validateTask } from '@/lib/validate'
-import { isVideoSource, videoProviderChanged } from '@/lib/referenceVideo'
+import { assetProviderChanged, hasInvalidAssetSource } from '@/lib/assetSource'
 import { dataUrlToBlob } from '@/lib/blob'
 import {
   deleteBlob,
@@ -165,7 +165,7 @@ export const useTasksStore = defineStore('tasks', () => {
   async function retryTask(taskId: string): Promise<{ ok: true } | { ok: false; error: string }> {
     const task = findTask(taskId)
     if (!task) return { ok: false, error: tr('error.retrySource') }
-    // 先检查视频去向和来源，拦截重试时保留原任务状态和错误信息。
+    // 先检查素材去向和来源，拦截重试时保留原任务状态和错误信息。
     if (task.assetIds.length) {
       try {
         const assets = await getAssets(task.assetIds)
@@ -173,11 +173,11 @@ export const useTasksStore = defineStore('tasks', () => {
         if (findTask(taskId) !== task || (profile.kind === 'seedance' && assets.length !== task.assetIds.length)) {
           return { ok: false, error: tr('error.retrySource') }
         }
-        if (videoProviderChanged(task, profile, assets)) {
-          return { ok: false, error: tr('error.videoProviderChanged') }
+        if (assetProviderChanged(task, profile, assets)) {
+          return { ok: false, error: tr('error.assetProviderChanged') }
         }
-        if (profile.kind === 'seedance' && assets.some(a => a.role === 'referenceVideo' && !isVideoSource(a.sourceUrl))) {
-          return { ok: false, error: tr('error.retryVideo') }
+        if (profile.kind === 'seedance' && assets.some(hasInvalidAssetSource)) {
+          return { ok: false, error: tr('error.retryReference') }
         }
       } catch {
         return { ok: false, error: tr('toast.storageUnavailable') }

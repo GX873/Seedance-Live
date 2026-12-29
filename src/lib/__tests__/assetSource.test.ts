@@ -1,20 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { isVideoSource, videoSourceFromInput } from '@/lib/referenceVideo'
+import { isAssetSource, assetSourceFromInput } from '@/lib/assetSource'
 
-describe('reference video sources', () => {
+describe('asset sources', () => {
   it('preserves signed paths, encoding, case and repeated query parameters', () => {
     const url = 'https://Media.example.invalid:8443/a%2Fb?part=1&part=2&sig=a%2BB%3D'
-    expect(videoSourceFromInput(`  ${url}  `, 'url')).toBe(url)
-    expect(isVideoSource('http://cdn.example.invalid/demo.mov')).toBe(true)
-    expect(isVideoSource('https://[2001:db8::1]/movie')).toBe(true)
+    expect(assetSourceFromInput(`  ${url}  `, 'url')).toBe(url)
+    expect(isAssetSource('http://cdn.example.invalid/demo.mov')).toBe(true)
+    expect(isAssetSource('https://[2001:db8::1]/movie')).toBe(true)
   })
 
   it('adds exactly one prefix to an asset ID and never guesses an ID from a bad URL', () => {
-    expect(videoSourceFromInput(' aB-123_4 ', 'id')).toBe('asset://aB-123_4')
-    expect(videoSourceFromInput('asset://aB-123_4', 'id')).toBe('asset://aB-123_4')
-    expect(videoSourceFromInput('aB-123_4', 'url')).toBeUndefined()
-    expect(videoSourceFromInput('https://media.example.invalid/file', 'id')).toBeUndefined()
-    expect(videoSourceFromInput('file.mp4', 'id')).toBeUndefined()
+    expect(assetSourceFromInput(' aB-123_4 ', 'id')).toBe('asset://aB-123_4')
+    expect(assetSourceFromInput('asset://aB-123_4', 'id')).toBe('asset://aB-123_4')
+    expect(assetSourceFromInput('aB-123_4', 'url')).toBeUndefined()
+    expect(assetSourceFromInput('https://media.example.invalid/file', 'id')).toBeUndefined()
+    expect(assetSourceFromInput('file.mp4', 'id')).toBeUndefined()
   })
 
   it('rejects local, malformed and credential-bearing references without fetching them', () => {
@@ -25,6 +25,6 @@ describe('reference video sources', () => {
       'https://media.example.invalid/a b', 'https://cdn.example.invalid:99999/a', 'https://..',
       'http://localhost/a', 'http://127.1/a', 'http://10.0.0.2/', 'http://172.20.0.1/a',
       'https://192.168.1.1/v', 'https://[::1]/a', 'https://[fd00::1]/a', 'https://server.local/a',
-    ]) expect(isVideoSource(value), value).toBe(false)
+    ]) expect(isAssetSource(value), value).toBe(false)
   })
 })

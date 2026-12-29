@@ -91,7 +91,7 @@ export async function ingestFile(file: File, role: AssetRole, provider: Provider
   return asset
 }
 
-/** 从公网 URL 创建素材引用（不下载，提交时直传）。 */
+/** 从公网 URL 或 asset:// 素材 ID 创建引用（不下载，提交时直传）。 */
 export async function ingestUrl(url: string, role: AssetRole, name = ''): Promise<StoredAsset> {
   const kind = roleKind(role)
   // 查询参数可能包含临时签名，不用于文件名或格式推断。
