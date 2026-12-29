@@ -2,7 +2,7 @@
 
 Seedance Live 是一个纯前端视频创作工作台，内置火山方舟 Seedance 2.5、2.5 Flash 和 2.0 系列配置。你可以从一句提示词开始，也可以用图片指定首尾帧、用音视频引导生成，或编辑和延长已有视频。
 
-![工作台操作示意：① 顶部设置，② 左侧视频创作，③ 左下生成视频，④ 右侧视频预览](docs/images/workbench-guide.webp)
+<img src="docs/images/workbench-guide.webp" alt="工作台操作示意：① 顶部设置，② 左侧视频创作，③ 左下生成视频，④ 右侧视频预览">
 
 *桌面端操作示意。图中的「金月山巅」是内置示例画面，不是模型生成结果。手机端向下滑动即可看到预览和创作灵感。*
 
@@ -95,7 +95,7 @@ npm run preview    # 本地预览构建产物
 
 | 起始帧 · 绯月之门 | 结束帧 · 日蚀之沙 |
 |:---:|:---:|
-| ![绯月之门：朱红鸟居与水面上的满月倒影](public/art/gate.webp) | ![日蚀之沙：沙漠金字塔上方的日蚀光环](public/art/eclipse.webp) |
+| <img src="public/art/gate.webp" alt="绯月之门：朱红鸟居与水面上的满月倒影"> | <img src="public/art/eclipse.webp" alt="日蚀之沙：沙漠金字塔上方的日蚀光环"> |
 | `gate.webp` | `eclipse.webp` |
 
 1. 选择 **首尾帧**，在 **起始帧** 中放入 `gate.webp`。如果只想让一张静图动起来，可以不填结束帧。
@@ -113,7 +113,7 @@ npm run preview    # 本地预览构建产物
 
 | 图片1 · 雾海孤帆 | 图片2 · 极光之夜 |
 |:---:|:---:|
-| ![雾海孤帆：青色山峡和湖面上的红帆船](public/art/sail.webp) | ![极光之夜：雪山与湖畔木屋上方的蓝绿色极光](public/art/aurora.webp) |
+| <img src="public/art/sail.webp" alt="雾海孤帆：青色山峡和湖面上的红帆船"> | <img src="public/art/aurora.webp" alt="极光之夜：雪山与湖畔木屋上方的蓝绿色极光"> |
 | `sail.webp` · 参考主体与构图 | `aurora.webp` · 参考光线与色彩 |
 
 1. 选择 **全能参考 → 本地上传**，依次添加 `sail.webp` 和 `aurora.webp`。也可以拖入文件，或点击文本框外的空白处后粘贴图片、音频。
